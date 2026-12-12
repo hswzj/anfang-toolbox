@@ -1,5 +1,7 @@
 # 安防工具箱（anfang-toolbox）
 
+[![build-apk](https://github.com/hswzj/anfang-toolbox/actions/workflows/build-apk.yml/badge.svg)](https://github.com/hswzj/anfang-toolbox/actions/workflows/build-apk.yml)
+
 面向安防施工与运维的安卓工具，包名 `com.anfang.toolbox`。前端是 React 19 + Vite + TypeScript + Tailwind v4 + shadcn/ui，跑在自建的原生 WebView 壳里；安卓侧不走 Gradle，由 `build-apk.sh` 直接调 aapt2 / javac / d8 / zipalign / apksigner 打包。
 
 ![Ping](docs/screenshots/01-ping.png)

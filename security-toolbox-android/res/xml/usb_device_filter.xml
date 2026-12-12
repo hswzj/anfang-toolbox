@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 插上采集卡时系统问「用哪个应用打开此 USB 设备」，选安防工具箱后 USB 权限直接授予，
+     不再依赖 requestPermission 弹窗（EMUI 常把该弹窗吞掉或直接返回拒绝）。 -->
+<resources>
+    <usb-device class="14" />
+    <usb-device class="239" subclass="2" protocol="1" />
+</resources>

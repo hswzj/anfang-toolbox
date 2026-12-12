@@ -1,0 +1,53 @@
+@import url('https://miaoda.feishu.cn/fonts/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap');
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "./tailwind-theme.css";
+@import "./typography.css";
+
+@layer base {
+  html {
+    color-scheme: dark;
+  }
+  body {
+    -webkit-font-smoothing: antialiased;
+    font-variant-numeric: tabular-nums;
+  }
+  ::selection {
+    background: var(--primary);
+    color: var(--primary-foreground);
+  }
+}
+
+/* 网络工具页：深色背景下提高控件轮廓对比度，保证按钮、页签、输入框形状清晰可辨 */
+.tools-page {
+  --border: hsl(216 13% 30%);
+  --input: hsl(216 13% 36%);
+  --button-outline: rgba(255, 255, 255, 0.3);
+}
+
+.tools-page .tool-tab {
+  border: 1px solid hsl(216 13% 26%);
+  background-color: hsl(216 17% 13%);
+  color: var(--muted-foreground);
+}
+
+.tools-page .tool-tab:hover {
+  border-color: hsl(216 13% 38%);
+  color: var(--foreground);
+}
+
+.tools-page .tool-tab[data-state='active'] {
+  border-color: hsl(24 94% 55% / 0.75);
+  background-color: hsl(24 94% 55% / 0.14);
+  color: var(--primary);
+}
+
+.tools-page .tool-btn {
+  border-color: rgba(255, 255, 255, 0.3);
+  background-color: hsl(216 16% 14%);
+}
+
+.tools-page .tool-btn:hover {
+  border-color: rgba(255, 255, 255, 0.45);
+  background-color: hsl(216 16% 18%);
+}

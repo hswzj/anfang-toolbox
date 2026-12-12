@@ -1,0 +1,13 @@
+# 依赖与构建产物
+node_modules/
+dist/
+security-toolbox-android/build/
+security-toolbox-android/assets/www/
+security-toolbox-android/.so-backup-4k/
+*.idsig
+*.apk.tmp
+
+# 系统垃圾
+.DS_Store
+Thumbs.db
+*.log

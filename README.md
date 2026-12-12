@@ -2,6 +2,13 @@
 
 面向安防施工与运维的安卓工具，包名 `com.anfang.toolbox`。前端是 React 19 + Vite + TypeScript + Tailwind v4 + shadcn/ui，跑在自建的原生 WebView 壳里；安卓侧不走 Gradle，由 `build-apk.sh` 直接调 aapt2 / javac / d8 / zipalign / apksigner 打包。
 
+![Ping](docs/screenshots/01-ping.png)
+
+## 下载安装
+
+- 安装包：见 [Releases](https://github.com/hswzj/anfang-toolbox/releases) 里的 `anfang-toolbox-1.11.1.apk`（debug 签名，仅供自用/内测）
+- 支持 Android 7.0+（minSdk 24），主要验证机型 vivo X300（Android 17）
+
 ## 功能
 
 - **设备发现**：局域网网段扫描，支持 ONVIF（WS-Discovery）、海康 SADP、品牌指纹三种探测方式
@@ -9,6 +16,18 @@
 - **USB 采集**：UVC 采集卡取流预览（基于 UVCCamera）
 - **密码库**：常用设备默认口令速查
 - **实时预览**：RTSP 子码流拉流
+
+## 截图
+
+vivo X300（1216×2640）真机运行，WiFi 名称与 MAC 已替换为示例值。
+
+| Ping 探测 | WiFi 信号 |
+| --- | --- |
+| ![Ping](docs/screenshots/01-ping.png) | ![WiFi](docs/screenshots/02-wifi-signal.png) |
+
+| 录像容量 | Tracert 路由 |
+| --- | --- |
+| ![容量](docs/screenshots/03-capacity.png) | ![Tracert](docs/screenshots/04-tracert.png) |
 
 ## 目录
 
@@ -38,6 +57,8 @@ adb install -r build/anfang-toolbox-<version>.apk
 
 工具链：JDK 8、Android SDK build-tools 33.0.2、debug keystore（`storepass` / `keypass` 均为 `android`，alias `androiddebugkey`）。
 
+也可以在 GitHub 上构建：`.github/workflows/build-apk.yml` 在推送 `v*` tag 或手动触发时自动装好 JDK 8 + build-tools 33.0.2，跑同一条 `build-apk.sh`，把 APK 作为 Actions 产物上传，打 tag 时还会自动建 Release 并附上安装包。
+
 ## 版本
 
 当前 **v1.11.1**（versionCode 72，minSdk 24，targetSdk 36）：
@@ -51,6 +72,6 @@ adb install -r build/anfang-toolbox-<version>.apk
 
 vivo 系 ROM 屏蔽了第三方 App 的 USB 主机设备授权通道：UVC 采集卡 MS2109（`534d:2109`）的 `requestPermission` 毫秒级返回 false，USB 采集在该机型上不可用。替代方案是走 RTSP 子码流网络预览。
 
-## License
+## 免责声明
 
-私有项目，未经授权请勿分发。
+本项目公开仅供学习交流与自有设备运维使用，请勿用于对未授权设备的扫描、探测、口令尝试或配置修改。

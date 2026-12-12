@@ -20,17 +20,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # build-apk.sh 用 javac -source/-target 1.8 + bootclasspath，必须在 JDK 8 下跑
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: "8"
-
       - uses: actions/setup-node@v4
         with:
           node-version: "20"
           cache: npm
           cache-dependency-path: security-toolbox/package-lock.json
+
+      # sdkmanager 需要 JDK 17，build-apk.sh 需要 JDK 8，所以分两步切
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
 
       - name: 安装 Android SDK 组件
         run: |
@@ -39,10 +39,18 @@ jobs:
           cd "$SDK_ROOT"
           curl -sSLo cmdline.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
           unzip -q cmdline.zip -d cmdline-tools
+          rm -rf cmdline-tools/latest
           mv cmdline-tools/cmdline-tools cmdline-tools/latest
-          yes | cmdline-tools/latest/bin/sdkmanager --sdk_root="$SDK_ROOT" \
+          yes | cmdline-tools/latest/bin/sdkmanager --sdk_root="$SDK_ROOT" --licenses >/dev/null || true
+          cmdline-tools/latest/bin/sdkmanager --sdk_root="$SDK_ROOT" \
             "platform-tools" "build-tools;33.0.2" "platforms;android-33" >/dev/null
+          ls "$SDK_ROOT/build-tools" "$SDK_ROOT/platforms"
           echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "8"
 
       - name: 安装前端依赖
         working-directory: security-toolbox
@@ -53,6 +61,7 @@ jobs:
         env:
           TARGET_SDK: "36"
         run: |
+          java -version
           chmod +x build-apk.sh
           ./build-apk.sh
           ls -lh build/*.apk

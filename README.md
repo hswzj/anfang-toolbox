@@ -8,14 +8,14 @@
 
 ## 下载安装
 
-- 安装包：见 [Releases](https://github.com/hswzj/anfang-toolbox/releases) 里的 `anfang-toolbox-1.11.1.apk`（debug 签名，仅供自用/内测）
+- 安装包：见 [Releases](https://github.com/hswzj/anfang-toolbox/releases) 里的 `anfang-toolbox-1.11.7.apk`（debug 签名，仅供自用/内测）
 - 支持 Android 7.0+（minSdk 24），主要验证机型 vivo X300（Android 17）
 
 ## 功能
 
 - **设备发现**：局域网网段扫描，支持 ONVIF（WS-Discovery）、海康 SADP、品牌指纹三种探测方式
 - **网络工具**：Ping、IP 地址扫描、Tracert 路由、录像容量估算、WiFi 信号实时监测
-- **USB 采集**：UVC 采集卡取流预览（基于 UVCCamera）
+- **USB 采集**：UVC 采集卡取流预览（基于 UVCCamera），支持自适应 / 满屏、分辨率切换、截屏、录屏（帧级录制，画面里不含按钮和 HUD，落盘到相册 `Movies/安防工具箱`）
 - **密码库**：常用设备默认口令速查
 - **实时预览**：RTSP 子码流拉流
 
@@ -63,16 +63,18 @@ adb install -r build/anfang-toolbox-<version>.apk
 
 ## 版本
 
-当前 **v1.11.1**（versionCode 72，minSdk 24，targetSdk 36）：
+当前 **v1.11.7**（versionCode 77，minSdk 24，targetSdk 36）：
 
-- 网络工具页新增按钮描边体系（`.tools-page` / `.tool-tab` / `.tool-btn`），按钮不再和卡片同色
-- 全面屏适配：`MainActivity.applySystemBarInsets()` 按 systemBars + displayCutout 设内边距，标题不再被状态栏压住
-- Ping 控件行可换行、按钮可压缩，「清空」不再溢出屏幕
-- WiFi 详情窄屏单列，`5220 MHz`、`WiFi 6 (802.11ax)` 等数值不再被截断
+- **亮色主题**：新增 `src/lib/theme.ts`，`<html data-theme="light">` 全套浅色变量，头部日月切换按钮，状态栏颜色跟随；WebView 每次启动本地服务端口变化会导致 localStorage 按 origin 丢失，改用原生 prefs（`AndroidBridge.theme()` / `setTheme()`）兜底，冷启动也保持亮色
+- **UVC 预览页重做**：按比例自适应 / 满屏；左侧竖排控制条（返回 / 截屏 / 录屏 / 分辨率 / 满屏），右上 HUD 显示 `宽×高 · Nfps · MJPEG`；点屏幕显示、再点隐藏、5 秒无操作自动隐藏
+- **帧级录屏**：新增 `UvcGlPipe.java`（EGL14 + OES 着色器 + 双 EGLSurface），采集卡画面一帧画两路——一路进屏幕 SurfaceView，一路进 `MediaCodec` 编码器，所以录出来的只有纯视频帧，按钮 / HUD 不会入画；`录屏` 按钮点击开始并显示红色计时 `● mm:ss`，再点停止；停止后经 `MediaStore` 落盘到相册 `Movies/安防工具箱`，App 私有目录只做临时文件
+- 去掉旧的 MediaProjection 录屏路径（不再需要系统「录制或共享屏幕」授权）；`PreviewRecorder.java`、`CaptureService.java` 暂留作死代码
+- 移除画面调节面板（亮度 / 对比度 / 曝光等 UVC 控件探测），控制条更精简
+- 网络工具页按钮描边体系（`.tools-page` / `.tool-tab` / `.tool-btn`）；全面屏适配 `applySystemBarInsets()`；Ping 控件行可换行、按钮可压缩；WiFi 详情窄屏单列
 
 ## 已知问题
 
-vivo 系 ROM 屏蔽了第三方 App 的 USB 主机设备授权通道：UVC 采集卡 MS2109（`534d:2109`）的 `requestPermission` 毫秒级返回 false，USB 采集在该机型上不可用。替代方案是走 RTSP 子码流网络预览。
+vivo 系 ROM 给「视频类」USB 设备授权前强制要求调用方已持有 `CAMERA` 权限，否则 `requestPermission` 毫秒级返回 false。已在进入采集页前先申请相机权限（`ensureCameraThenStart()`），实测可正常弹窗并取流。
 
 ## 免责声明
 

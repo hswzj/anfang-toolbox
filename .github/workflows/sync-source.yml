@@ -1,0 +1,46 @@
+name: sync-source
+
+on:
+  push:
+    paths:
+      - ".github/workflows/sync-source.yml"
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 取源码包并覆盖
+        run: |
+          curl -sSLo /tmp/src.tar.gz "https://aka.doubaocdn.com/s/WsUOySMCDW"
+          tar -xzf /tmp/src.tar.gz -C .
+          rm -f /tmp/src.tar.gz
+
+      - name: 提交并打 tag
+        run: |
+          git config user.name "hswzj"
+          git config user.email "wzj01@qq.com"
+          git rm -q .github/workflows/sync-source.yml
+          git add -A
+          git commit -m "feat: 1.11.7 亮色主题 + UVC 预览页重做 + 帧级录屏（按钮不入画、落盘相册）"
+          git push
+          git tag -a v1.11.7 -m "v1.11.7"
+          git push origin v1.11.7
+
+      - name: 建 Release 并上传安装包
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          curl -sSLo /tmp/anfang-toolbox-1.11.7.apk "https://aka.doubaocdn.com/s/kzAjnJXYVX"
+          gh release create v1.11.7 /tmp/anfang-toolbox-1.11.7.apk --title "v1.11.7" --notes-file /dev/stdin <<'EOF'
+- 亮色主题：全 App 浅色变量，状态栏跟随，原生 prefs 兜底避免 WebView origin 变化导致主题丢失
+- UVC 预览页重做：自适应/满屏、竖排控制条、HUD、点屏显示/再点隐藏/5 秒自动隐藏
+- 帧级录屏：UvcGlPipe（EGL14 + OES 着色器 + 双 EGLSurface），录出的文件只含纯视频帧，按钮/HUD 不入画；停止后落盘到相册 Movies/安防工具箱
+- 去掉 MediaProjection 录屏路径与画面调节面板
+EOF

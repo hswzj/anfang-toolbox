@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.anfang.toolbox"
-    android:versionCode="77"
-    android:versionName="1.11.7">
+    android:versionCode="78"
+    android:versionName="1.11.8">
 
     <!-- UVC（USB 视频类）设备：Android 在授予 USB 访问权前强制要求 CAMERA 权限，缺了会秒拒 -->
     <uses-permission android:name="android.permission.CAMERA" />

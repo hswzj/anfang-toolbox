@@ -8,7 +8,7 @@
 
 ## 下载安装
 
-- 安装包：见 [Releases](https://github.com/hswzj/anfang-toolbox/releases) 里的 `anfang-toolbox-1.11.7.apk`（debug 签名，仅供自用/内测）
+- 安装包：见 [Releases](https://github.com/hswzj/anfang-toolbox/releases) 里的 `anfang-toolbox-1.11.8.apk`（debug 签名，仅供自用/内测）
 - 支持 Android 7.0+（minSdk 24），主要验证机型 vivo X300（Android 17）
 
 ## 功能
@@ -63,7 +63,15 @@ adb install -r build/anfang-toolbox-<version>.apk
 
 ## 版本
 
-当前 **v1.11.7**（versionCode 77，minSdk 24，targetSdk 36）：
+当前 **v1.11.8**（versionCode 78，minSdk 24，targetSdk 36）：
+
+- **Ping 次数可自定义**：10 次（默认）/ 20 / 30 / 50 / 自定义（1–500）四档下拉 + 包数输入框；原生 `Bridge.ping` 的包数上限从 16 提到 500
+- **修复假丢包**：原先每个包单独起一个 `ping -c 1` 进程，Android 上反复建 socket 会让网关回包偶发被丢，实测 50 包出现 10%~15% 的「假丢包」；改成**单个 `ping -c N -i 0.2 -W 2` 进程连续发包**后，与电脑端结果一致（30 包 0% 丢失）。默认目标地址改为 `192.168.1.1`（网关）
+- **延迟 / 丢包图表**：新增 `src/pages/Tools/sections/PingChart.tsx`，每包一根竖柱——延迟按档配色（≤20ms 绿 / ≤60ms 黄绿 / ≤120ms 琥珀 / ≤250ms 橙 / >250ms 红），丢包画红色虚线柱，虚线 avg 标注平均值，右上显示丢包率与峰值；未发出的包只留底部细灰条
+- **六宫格统计**：已发送 / 已接收 / 丢包率 / 最小 / 平均 / 最大，实时随包刷新
+- 控件布局：次数 + 包数一行，开始 / 清空一行，窄屏不再挤压换行
+
+v1.11.7 内容（versionCode 77）：
 
 - **亮色主题**：新增 `src/lib/theme.ts`，`<html data-theme="light">` 全套浅色变量，头部日月切换按钮，状态栏颜色跟随；WebView 每次启动本地服务端口变化会导致 localStorage 按 origin 丢失，改用原生 prefs（`AndroidBridge.theme()` / `setTheme()`）兜底，冷启动也保持亮色
 - **UVC 预览页重做**：按比例自适应 / 满屏；左侧竖排控制条（返回 / 截屏 / 录屏 / 分辨率 / 满屏），右上 HUD 显示 `宽×高 · Nfps · MJPEG`；点屏幕显示、再点隐藏、5 秒无操作自动隐藏

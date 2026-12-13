@@ -80,7 +80,7 @@ public class Bridge {
 
     @JavascriptInterface
     public String version() {
-        return "1.11.7";
+        return "1.11.8";
     }
 
     /**
@@ -1282,45 +1282,81 @@ public class Bridge {
         Thread thread = new Thread(new Runnable() {
             @Override
             public void run() {
-                int receive = 0;
-                int lost = 0;
-                int min = Integer.MAX_VALUE;
-                int max = 0;
-                long sum = 0;
-                int total = Math.max(1, Math.min(16, count));
-
+                final int total = Math.max(1, Math.min(500, count));
                 emitLine("ping", "正在 Ping " + host + " 具有 32 字节的数据:", "plain");
-                for (int i = 1; i <= total; i++) {
-                    if (token != runToken) {
-                        emitLine("ping", "^C 已中断", "warn");
-                        emitDone("ping");
-                        return;
-                    }
-                    String output = exec("ping -c 1 -W 2 " + host);
-                    Integer ms = parseTime(output);
-                    if (ms == null) {
-                        lost++;
-                        emitLine("ping", "请求超时。", "warn");
-                    } else {
-                        receive++;
-                        sum += ms;
-                        min = Math.min(min, ms);
-                        max = Math.max(max, ms);
-                        emitLine("ping", "来自 " + host + " 的回复: 字节=32 时间=" + ms + "ms TTL=64", "ok");
-                    }
+                long[] acc = new long[3]; // receive, lost, sum
+                int[] range = new int[]{Integer.MAX_VALUE, 0}; // min, max
+                boolean stopped = streamPing(host, total, "0.2", token, acc, range);
+                if (!stopped && acc[0] + acc[1] == 0) {
+                    // 个别机型不支持 200ms 间隔，退回 1s 间隔重跑一次
+                    acc = new long[3];
+                    range = new int[]{Integer.MAX_VALUE, 0};
+                    stopped = streamPing(host, total, "1", token, acc, range);
                 }
-                if (receive > 0) {
+                int receive = (int) acc[0];
+                int lost = (int) acc[1];
+                if (stopped) {
+                    emitLine("ping", "^C 已中断", "warn");
+                }
+                int sent = receive + lost;
+                if (sent > 0) {
                     emitLine("ping", "", "dim");
                     emitLine("ping", host + " 的 Ping 统计信息:", "dim");
-                    emitLine("ping", "    数据包: 已发送 = " + total + "，已接收 = " + receive + "，丢失 = " + lost
-                            + " (" + (lost * 100 / total) + "% 丢失)", "dim");
-                    emitLine("ping", "    最短 = " + min + "ms，最长 = " + max + "ms，平均 = " + (sum / receive) + "ms", "dim");
+                    emitLine("ping", "    数据包: 已发送 = " + sent + "，已接收 = " + receive + "，丢失 = " + lost
+                            + " (" + (lost * 100 / sent) + "% 丢失)", "dim");
+                    if (receive > 0) {
+                        emitLine("ping", "    最短 = " + range[0] + "ms，最长 = " + range[1] + "ms，平均 = "
+                                + (acc[2] / receive) + "ms", "dim");
+                    }
+                } else if (!stopped) {
+                    emitLine("ping", "Ping 无任何回包，请检查目标地址与网络。", "warn");
                 }
                 emitDone("ping");
             }
         });
         thread.setDaemon(true);
         thread.start();
+    }
+
+    /**
+     * 单个 ping 进程连续发包并逐行回显。
+     * 早先的实现是「每包起一个 ping 进程」，Android 上反复建 socket 会让网关的 ICMP 回包偶发被丢，
+     * 表现为 10%~15% 的假丢包；换成单进程 + 固定间隔后与电脑端结果一致。
+     *
+     * @return true 表示被用户中断
+     */
+    private boolean streamPing(String host, int total, String interval, int token, long[] acc, int[] range) {
+        Process process = null;
+        try {
+            process = Runtime.getRuntime().exec("ping -c " + total + " -i " + interval + " -W 2 " + host);
+            BufferedReader reader = new BufferedReader(new InputStreamReader(process.getInputStream()));
+            String line;
+            while ((line = reader.readLine()) != null) {
+                if (token != runToken) {
+                    return true;
+                }
+                boolean reply = line.indexOf("time=") >= 0 || line.indexOf("time<") >= 0;
+                boolean timeout = (line.indexOf("nreachable") >= 0 || line.contains("超时"))
+                        && line.indexOf("icmp_seq") >= 0;
+                if (!reply && !timeout) continue;
+                Integer ms = reply ? parseTime(line) : null;
+                if (ms == null) {
+                    acc[1]++;
+                    emitLine("ping", "请求超时。", "warn");
+                } else {
+                    acc[0]++;
+                    acc[2] += ms;
+                    range[0] = Math.min(range[0], ms);
+                    range[1] = Math.max(range[1], ms);
+                    emitLine("ping", "来自 " + host + " 的回复: 字节=32 时间=" + ms + "ms TTL=64", "ok");
+                }
+            }
+        } catch (Exception error) {
+            emitLine("ping", "Ping 执行失败: " + error.getMessage(), "err");
+        } finally {
+            if (process != null) process.destroy();
+        }
+        return token != runToken;
     }
 
     // -------------------------------------------------------------- Tracert

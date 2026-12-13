@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { Eraser, Play, Square } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -12,20 +12,56 @@ import {
 import type { ConsoleTone, IConsoleLine } from '@/data/tools';
 import { isValidIPv4, sleep } from '@/lib/net';
 import { hasNative, nativePing, nativeStop, subscribeNative } from '@/lib/native';
+import { cn } from '@/lib/utils';
 import ConsoleLog from '@/pages/Tools/sections/ConsoleLog';
+import PingChart from '@/pages/Tools/sections/PingChart';
 
 interface PingToolProps {
   initialHost?: string;
 }
 
+const PRESET_COUNTS = ['10', '20', '30', '50'];
+const DEFAULT_COUNT = 10;
+const MAX_COUNT = 500;
+const DEFAULT_HOST = '192.168.1.1';
+
+function clampCount(raw: string) {
+  const value = Number.parseInt(raw, 10);
+  if (Number.isNaN(value)) return DEFAULT_COUNT;
+  return Math.max(1, Math.min(MAX_COUNT, value));
+}
+
 export default function PingTool({ initialHost }: PingToolProps) {
-  const [target, setTarget] = useState(initialHost && initialHost.length > 0 ? initialHost : '192.168.1.64');
-  const [count, setCount] = useState('4');
+  const [target, setTarget] = useState(initialHost && initialHost.length > 0 ? initialHost : DEFAULT_HOST);
+  const [countMode, setCountMode] = useState(String(DEFAULT_COUNT));
+  const [customCount, setCustomCount] = useState(String(DEFAULT_COUNT));
+  const [samples, setSamples] = useState<Array<number | null>>([]);
   const [lines, setLines] = useState<IConsoleLine[]>([]);
   const [running, setRunning] = useState(false);
   const seqRef = useRef(0);
   const cancelRef = useRef(false);
+  const countRef = useRef(DEFAULT_COUNT);
   const native = hasNative();
+
+  const total = countMode === 'custom' ? clampCount(customCount) : Number(countMode);
+  countRef.current = total;
+
+  const stats = useMemo(() => {
+    const values = samples.filter((value): value is number => value != null);
+    const lost = samples.length - values.length;
+    const min = values.length > 0 ? Math.min(...values) : 0;
+    const max = values.length > 0 ? Math.max(...values) : 0;
+    const avg = values.length > 0 ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
+    return {
+      sent: samples.length,
+      received: values.length,
+      lost,
+      lossRate: samples.length > 0 ? Math.round((lost / samples.length) * 100) : 0,
+      min,
+      max,
+      avg,
+    };
+  }, [samples]);
 
   useEffect(() => {
     if (!native) return;
@@ -35,6 +71,14 @@ export default function PingTool({ initialHost }: PingToolProps) {
         seqRef.current += 1;
         const line: IConsoleLine = { id: `n-${seqRef.current}`, text: event.text, tone: event.tone };
         setLines((prev) => [...prev, line]);
+
+        const time = /(?:时间|time)[=≈]([\d.]+)\s*ms/.exec(event.text);
+        if (time) {
+          const ms = Math.round(Number(time[1]));
+          setSamples((prev) => [...prev, ms]);
+        } else if (/超时|无法访问|不可达|unreachable|100% packet loss/i.test(event.text)) {
+          setSamples((prev) => [...prev, null]);
+        }
       }
       if (event.kind === 'done') {
         setRunning(false);
@@ -55,39 +99,49 @@ export default function PingTool({ initialHost }: PingToolProps) {
       return;
     }
 
-    const total = Number(count);
+    const packets = total;
     seqRef.current = 0;
     cancelRef.current = false;
     setLines([]);
+    setSamples([]);
     setRunning(true);
 
     if (native) {
-      nativePing(target, total);
+      nativePing(target, packets);
       return;
     }
 
     push(`正在 Ping ${target} 具有 32 字节的数据:`);
     const times: number[] = [];
+    const demo: Array<number | null> = [];
 
-    for (let i = 1; i <= total; i += 1) {
+    for (let i = 1; i <= packets; i += 1) {
       await sleep(600);
       if (cancelRef.current) break;
+      if (i % 7 === 0) {
+        demo.push(null);
+        setSamples([...demo]);
+        push('请求超时。', 'warn');
+        continue;
+      }
       const time = 1 + Math.floor(Math.random() * 9);
       times.push(time);
+      demo.push(time);
+      setSamples([...demo]);
       push(`来自 ${target} 的回复: 字节=32 时间=${time}ms TTL=64`, 'ok');
     }
 
     if (cancelRef.current) {
       push('^C 已中断', 'warn');
     } else if (times.length > 0) {
-      const lost = total - times.length;
+      const lost = packets - times.length;
       const min = Math.min(...times);
       const max = Math.max(...times);
       const avg = Math.round(times.reduce((a, b) => a + b, 0) / times.length);
       push('', 'dim');
       push(`${target} 的 Ping 统计信息:`, 'dim');
       push(
-        `    数据包: 已发送 = ${total}，已接收 = ${times.length}，丢失 = ${lost} (${Math.round((lost / total) * 100)}% 丢失)`,
+        `    数据包: 已发送 = ${packets}，已接收 = ${times.length}，丢失 = ${lost} (${Math.round((lost / packets) * 100)}% 丢失)`,
         'dim',
       );
       push('往返行程的估计时间(以毫秒为单位):', 'dim');
@@ -117,50 +171,108 @@ export default function PingTool({ initialHost }: PingToolProps) {
             placeholder="192.168.1.64"
           />
         </div>
-        <div className="flex w-full flex-wrap items-end gap-2 sm:w-auto sm:flex-1 sm:gap-3">
-          <div className="w-[96px] shrink-0">
-            <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
-              次数
-            </label>
-            <Select value={count} onValueChange={setCount}>
-              <SelectTrigger className="h-9 bg-background font-mono text-xs">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="4">4 次</SelectItem>
-                <SelectItem value="8">8 次</SelectItem>
-                <SelectItem value="16">16 次</SelectItem>
-              </SelectContent>
-            </Select>
+        <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-1">
+          <div className="flex items-end gap-2">
+            <div className="w-[148px] shrink-0">
+              <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                次数
+              </label>
+              <Select value={countMode} onValueChange={setCountMode}>
+                <SelectTrigger className="h-9 w-full bg-background font-mono text-xs">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {PRESET_COUNTS.map((preset) => (
+                    <SelectItem key={preset} value={preset}>
+                      {preset} 次{preset === String(DEFAULT_COUNT) ? '（默认）' : ''}
+                    </SelectItem>
+                  ))}
+                  <SelectItem value="custom">自定义</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {countMode === 'custom' && (
+              <div className="w-[92px] shrink-0">
+                <label className="mb-1.5 block font-mono text-[10px] uppercase tracking-[0.16em] text-muted-foreground">
+                  包数 1-500
+                </label>
+                <Input
+                  value={customCount}
+                  inputMode="numeric"
+                  spellCheck={false}
+                  onChange={(event) => setCustomCount(event.target.value.replace(/[^\d]/g, ''))}
+                  onBlur={() => setCustomCount(String(clampCount(customCount)))}
+                  className="h-9 w-full bg-background font-mono text-xs"
+                  placeholder="10"
+                />
+              </div>
+            )}
+            <span className="pb-2 font-mono text-[10px] text-muted-foreground">
+              {total} 包
+            </span>
           </div>
-          {running ? (
+          <div className="flex items-center gap-2">
+            {running ? (
+              <Button
+                type="button"
+                variant="outline"
+                className="tool-btn h-9 min-w-0 flex-1"
+                onClick={stop}
+              >
+                <Square className="size-3.5" />
+                停止
+              </Button>
+            ) : (
+              <Button type="button" className="h-9 min-w-0 flex-1" onClick={run}>
+                <Play className="size-3.5" />
+                开始 Ping
+              </Button>
+            )}
             <Button
               type="button"
               variant="outline"
-              className="tool-btn h-9 min-w-0 flex-1"
-              onClick={stop}
+              className="tool-btn h-9 shrink-0 px-2.5 text-xs text-muted-foreground"
+              onClick={() => {
+                setLines([]);
+                setSamples([]);
+              }}
+              disabled={running}
+              aria-label="清空输出"
             >
-              <Square className="size-3.5" />
-              停止
+              <Eraser className="size-3.5" />
+              清空
             </Button>
-          ) : (
-            <Button type="button" className="h-9 min-w-0 flex-1" onClick={run}>
-              <Play className="size-3.5" />
-              开始 Ping
-            </Button>
-          )}
-          <Button
-            type="button"
-            variant="outline"
-            className="tool-btn h-9 shrink-0 px-2.5 text-xs text-muted-foreground"
-            onClick={() => setLines([])}
-            disabled={running}
-            aria-label="清空输出"
-          >
-            <Eraser className="size-3.5" />
-            清空
-          </Button>
+          </div>
         </div>
+      </div>
+
+      <PingChart samples={samples} total={total} running={running} />
+
+      <div className="grid grid-cols-3 gap-2 sm:grid-cols-6">
+        {[
+          { label: '已发送', value: `${stats.sent}/${total}` },
+          { label: '已接收', value: `${stats.received}` },
+          {
+            label: '丢包率',
+            value: `${stats.lossRate}%`,
+            danger: stats.lost > 0,
+          },
+          { label: '最小', value: stats.received > 0 ? `${stats.min} ms` : '—' },
+          { label: '平均', value: stats.received > 0 ? `${Math.round(stats.avg)} ms` : '—' },
+          { label: '最大', value: stats.received > 0 ? `${stats.max} ms` : '—' },
+        ].map((item) => (
+          <div key={item.label} className="rounded-md border border-border bg-card/40 px-2.5 py-1.5">
+            <div className="font-mono text-[9px] uppercase tracking-[0.14em] text-muted-foreground">{item.label}</div>
+            <div
+              className={cn(
+                'font-mono text-sm tabular-nums',
+                item.danger ? 'text-rose-500' : 'text-foreground',
+              )}
+            >
+              {item.value}
+            </div>
+          </div>
+        ))}
       </div>
 
       <ConsoleLog lines={lines} placeholder="输入目标地址后点击「开始 Ping」，实时输出链路探测结果。" />

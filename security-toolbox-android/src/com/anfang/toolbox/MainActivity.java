@@ -45,6 +45,7 @@ public class MainActivity extends Activity implements PreviewView.Callback {
         // Android 8 起读 WiFi 名称、扫附近热点都要求定位权限（系统限制），首次进来先要一次
         requestWifiPermissions();
         installCrashHandler();
+        Bridge.applyStatusBar(this, Bridge.isLightTheme(this));
         try {
             setup();
         } catch (Throwable error) {
@@ -68,7 +69,8 @@ public class MainActivity extends Activity implements PreviewView.Callback {
 
     private void setup() {
         root = new FrameLayout(this);
-        root.setBackgroundColor(Color.parseColor("#0E1218"));
+        root.setBackgroundColor(Color.parseColor(
+                Bridge.isLightTheme(this) ? "#F4F6F8" : "#0E1218"));
 
         web = new WebView(this);
         WebSettings settings = web.getSettings();

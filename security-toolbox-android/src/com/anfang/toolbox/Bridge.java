@@ -16,8 +16,11 @@ import android.net.LinkProperties;
 import android.net.NetworkCapabilities;
 import android.net.Network;
 import android.net.ConnectivityManager;
+import android.app.Activity;
 import android.os.Build;
 import android.util.Log;
+import android.view.View;
+import android.view.Window;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import android.widget.Toast;
@@ -77,7 +80,58 @@ public class Bridge {
 
     @JavascriptInterface
     public String version() {
-        return "1.11.1";
+        return "1.11.7";
+    }
+
+    /**
+     * 全局主题：前端切换亮/暗后同步过来，原生页面（USB 采集预览）跟着一起变。
+     * 存在同一个 SharedPreferences 里，UvcActivity 启动时直接读。
+     */
+    @JavascriptInterface
+    public void setTheme(final String mode) {
+        final boolean light = "light".equalsIgnoreCase(mode);
+        activity.getSharedPreferences("uvc-ui", Context.MODE_PRIVATE)
+                .edit().putBoolean("light", light).apply();
+        applyStatusBar(activity, light);
+    }
+
+    /** 主题对应的亮/暗存哪儿：native 与前端共用这一份。 */
+    static boolean isLightTheme(final Context context) {
+        return context.getSharedPreferences("uvc-ui", Context.MODE_PRIVATE)
+                .getBoolean("light", false);
+    }
+
+    /** 状态栏跟着主题走：亮色浅底深图标，暗色深底浅图标。 */
+    static void applyStatusBar(final Activity target, final boolean light) {
+        if (target == null) return;
+        target.runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    Window window = target.getWindow();
+                    View decor = window.getDecorView();
+                    if (Build.VERSION.SDK_INT >= 23) {
+                        int flags = decor.getSystemUiVisibility();
+                        flags = light
+                                ? (flags | View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR)
+                                : (flags & ~View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR);
+                        decor.setSystemUiVisibility(flags);
+                    }
+                    if (Build.VERSION.SDK_INT >= 21) {
+                        window.setStatusBarColor(light ? 0xFFF4F6F8 : 0xFF0A0E13);
+                    }
+                } catch (Throwable error) {
+                    Log.w("AnFangBridge", "applyStatusBar: " + error);
+                }
+            }
+        });
+    }
+
+    /** 前端首屏读主题用的兜底：localStorage 被清或被禁时，以原生这边存的为准。 */
+    @JavascriptInterface
+    public String theme() {
+        return activity.getSharedPreferences("uvc-ui", Context.MODE_PRIVATE)
+                .getBoolean("light", false) ? "light" : "dark";
     }
 
     /** ISAPI 管理员密码库（应用私有目录，与前端 localStorage 互为兜底）。 */

@@ -9,6 +9,7 @@ export JAVA_HOME="${JAVA_HOME:-/home/user/jdk8}"
 export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$HOME/android-sdk}"
 BT="$ANDROID_SDK_ROOT/build-tools/33.0.2"
 PLATFORM="$ANDROID_SDK_ROOT/platforms/android-33/android.jar"
+VERSION="${VERSION:-1.11.7}"
 
 echo "[1/6] 构建前端"
 cd "$WEB" && npm run build >/dev/null
@@ -47,18 +48,10 @@ fi
 "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
 
 echo "[6/6] 签名"
-# 签名密钥优先用仓库自带的 debug.keystore（口令固定 android），本地与 CI 产物签名一致，可互相覆盖升级。
-# 仓库里存的是 base64 文本 debug.keystore.b64，缺失时自动解出到 ~/.android/。
-KS="${ANFANG_KEYSTORE:-$ROOT/debug.keystore}"
-if [ ! -f "$KS" ] && [ -f "$ROOT/debug.keystore.b64" ]; then
-  KS="$HOME/.android/debug.keystore"
-  mkdir -p "$(dirname "$KS")"
-  base64 -d "$ROOT/debug.keystore.b64" > "$KS"
-fi
-mkdir -p "$(dirname "$KS")"
+KS="$HOME/.android/debug.keystore"
 [ -f "$KS" ] || "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$KS" -alias androiddebugkey \
   -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
   -dname "CN=Android Debug,O=Android,C=US"
 "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
-  --ks-key-alias androiddebugkey --out build/anfang-toolbox-1.11.1.apk build/aligned.apk
-"$BT/apksigner" verify build/anfang-toolbox-1.11.1.apk && echo "OK -> build/anfang-toolbox-1.11.1.apk"
+  --ks-key-alias androiddebugkey --out build/anfang-toolbox-${VERSION}.apk build/aligned.apk
+"$BT/apksigner" verify build/anfang-toolbox-${VERSION}.apk && echo "OK -> build/anfang-toolbox-${VERSION}.apk"

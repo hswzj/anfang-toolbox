@@ -1,9 +1,11 @@
+import { useEffect, useState } from 'react';
 import { NavLink, Outlet, useLocation } from 'react-router-dom';
-import { KeyRound, Radar, ShieldCheck, Usb, Wrench } from 'lucide-react';
+import { KeyRound, Moon, Radar, ShieldCheck, Sun, Usb, Wrench } from 'lucide-react';
 import { Toaster } from 'sonner';
 import { cn } from '@/lib/utils';
 import LiveTimestamp from '@/components/LiveTimestamp';
 import { hasNative } from '@/lib/native';
+import { getTheme, setTheme, subscribeTheme, type ThemeMode } from '@/lib/theme';
 
 const IS_NATIVE = hasNative();
 const LOCAL_IP =
@@ -13,8 +15,8 @@ const LOCAL_IP =
 const NIC_LABEL = IS_NATIVE ? 'wlan0' : 'eth0';
 const APP_VERSION =
   IS_NATIVE && typeof window !== 'undefined' && window.AndroidBridge
-    ? window.AndroidBridge.version() || '1.11.1'
-    : '1.11.1';
+    ? window.AndroidBridge.version() || '1.11.7'
+    : '1.11.7';
 
 const NAV = [
   { path: '/', label: '设备发现', code: 'DISCOVERY', icon: Radar, desc: '局域网 ONVIF 摄像机搜索' },
@@ -27,6 +29,11 @@ export const Layout = () => {
   const { pathname } = useLocation();
   const current =
     NAV.find((item) => (item.path === '/' ? pathname === '/' : pathname.startsWith(item.path))) ?? NAV[0];
+  const [theme, setThemeState] = useState<ThemeMode>(getTheme);
+
+  useEffect(() => subscribeTheme(() => setThemeState(getTheme())), []);
+
+  const toggleTheme = () => setTheme(theme === 'light' ? 'dark' : 'light');
 
   return (
     <div className="flex h-screen overflow-hidden bg-background text-foreground">
@@ -122,6 +129,15 @@ export const Layout = () => {
             >
               {IS_NATIVE ? '实机' : '演示'}
             </span>
+            <button
+              type="button"
+              onClick={toggleTheme}
+              aria-label={theme === 'light' ? '切换到暗色主题' : '切换到亮色主题'}
+              title={theme === 'light' ? '切换到暗色主题' : '切换到亮色主题'}
+              className="grid size-8 shrink-0 place-items-center rounded-md border border-border bg-card text-muted-foreground transition-colors hover:border-primary/50 hover:text-primary active:scale-95"
+            >
+              {theme === 'light' ? <Sun className="size-4" /> : <Moon className="size-4" />}
+            </button>
             <LiveTimestamp className="hidden font-mono text-xs tabular-nums text-muted-foreground lg:block" />
           </div>
         </header>
@@ -157,7 +173,7 @@ export const Layout = () => {
         })}
       </nav>
 
-      <Toaster theme="dark" position="top-center" />
+      <Toaster theme={theme} position="top-center" />
     </div>
   );
 };

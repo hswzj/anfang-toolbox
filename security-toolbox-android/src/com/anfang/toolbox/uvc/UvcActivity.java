@@ -3,23 +3,30 @@ package com.anfang.toolbox.uvc;
 import android.app.Activity;
 import android.app.PendingIntent;
 import android.content.BroadcastReceiver;
+import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ActivityInfo;
+import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.drawable.GradientDrawable;
 import android.hardware.usb.UsbDevice;
 import android.hardware.usb.UsbDeviceConnection;
 import android.hardware.usb.UsbManager;
+import android.net.Uri;
+import android.provider.MediaStore;
 
-import com.serenegiant.usb.IFrameCallback;
 import com.serenegiant.usb.UVCCamera;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
+import android.util.DisplayMetrics;
 import android.util.Log;
 import android.view.Gravity;
+import android.view.PixelCopy;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.View;
@@ -31,6 +38,7 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 /**
  * USB（UVC）采集卡画面。
@@ -56,12 +64,6 @@ public class UvcActivity extends Activity implements SurfaceHolder.Callback {
     private TextView statusView;
     private LinearLayout errorPanel;
     private TextView errorText;
-    /** 「画面调节」入口按钮（只有采集卡支持至少一项 UVC 参数时才显示） */
-    private Button controlToggle;
-    /** 画面调节面板（浮在画面左下角的半透明卡片） */
-    private LinearLayout controlPanel;
-    private LinearLayout controlRows;
-    private TextView controlEmpty;
     private boolean controlsProbed;
     private boolean surfaceReady;
     private boolean opened;
@@ -80,6 +82,70 @@ public class UvcActivity extends Activity implements SurfaceHolder.Callback {
     private boolean directProbeDone;
     /** 已经进入系统授权申请流程，避免重复申请 */
     private boolean permissionFlowStarted;
+
+    //====================== 预览界面（叠层控制条 / 分辨率 HUD / 主题） ======================
+    private static final String PREFS = "uvc-ui";
+    /** 叠层 5 秒无操作自动隐藏 */
+    private static final long CHROME_TIMEOUT = 5000L;
+
+    private FrameLayout root;
+    /** 视频舞台：黑边区域，SurfaceView 在这里按比例摆放 */
+    private FrameLayout stage;
+    private View tapLayer;
+    private LinearLayout dock;
+    private LinearLayout hud;
+    private TextView hudInfo;
+    private Button recordBtn;
+    private Button modeBtn;
+    private LinearLayout sizePanel;
+    private java.util.List<Button> chips = new java.util.ArrayList<Button>();
+
+    /** 当前协商到的视频尺寸，用于计算画面比例 */
+    private int videoWidth = 1920;
+    private int videoHeight = 1080;
+    private float videoFps = 30f;
+    private String curFormat = "MJPEG";
+    private Size curSize;
+    /** true = 满屏（裁切铺满），false = 自适应（完整显示，留黑边） */
+    private boolean fillMode;
+    /** 亮色主题 */
+    private boolean lightTheme;
+    private boolean chromeVisible = true;
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+
+    private final Runnable hideChromeTask = new Runnable() {
+        @Override
+        public void run() {
+            if (sizePanel != null && sizePanel.getVisibility() == View.VISIBLE) return;
+            if (errorPanel != null && errorPanel.getVisibility() == View.VISIBLE) return;
+            if (!opened) return; // 还没出画面（授权中/报错）时保持可见
+            chromeVisible = false;
+            if (dock != null) dock.setVisibility(View.GONE);
+            if (hud != null) hud.setVisibility(View.GONE);
+            if (statusView != null) statusView.setVisibility(View.GONE);
+        }
+    };
+
+    //================================= 录屏（帧级，只录视频画面） =================================
+    /** 采集卡画面 → GL 纹理 → 屏幕 + 编码器，录屏不会带上按钮/HUD */
+    private UvcGlPipe glPipe;
+    private int pipeW;
+    private int pipeH;
+    private boolean recording;
+    private long recordStartedAt;
+    private long recordSeconds = -1;
+    private final Runnable recordTicker = new Runnable() {
+        @Override
+        public void run() {
+            if (!recording) return;
+            long seconds = (System.currentTimeMillis() - recordStartedAt) / 1000L;
+            if (seconds != recordSeconds) {
+                recordSeconds = seconds;
+                updateRecordButton();
+            }
+            uiHandler.postDelayed(this, 500L);
+        }
+    };
 
     private final BroadcastReceiver permissionReceiver = new BroadcastReceiver() {
         @Override
@@ -153,6 +219,7 @@ public class UvcActivity extends Activity implements SurfaceHolder.Callback {
             registerReceiver(permissionReceiver, filter);
         }
 
+        importOldRecordings();
         ensureCameraThenStart();
     }
 
@@ -402,31 +469,199 @@ public class UvcActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     private void buildUi() {
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
+        lightTheme = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("light", false);
+        fillMode = getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("fill", false);
+
+        root = new FrameLayout(this);
+        root.setBackgroundColor(colorBg());
+
+        // 舞台：视频按比例摆在这里，四周留黑边
+        stage = new FrameLayout(this);
+        stage.setBackgroundColor(colorBg());
+        stage.addOnLayoutChangeListener(new View.OnLayoutChangeListener() {
+            @Override
+            public void onLayoutChange(View v, int l, int t, int r, int b, int ol, int ot, int or, int ob) {
+                layoutVideo();
+            }
+        });
+        root.addView(stage, matchParent());
 
         surfaceView = new SurfaceView(this);
         surfaceView.getHolder().addCallback(this);
-        root.addView(surfaceView, new FrameLayout.LayoutParams(
+        stage.addView(surfaceView, new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
 
+        // 点画面切换控制条：显示 → 再点隐藏；显示后 5 秒无操作自动隐藏
+        tapLayer = new View(this);
+        tapLayer.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (sizePanel != null && sizePanel.getVisibility() == View.VISIBLE) {
+                    sizePanel.setVisibility(View.GONE);
+                    return;
+                }
+                if (chromeVisible) {
+                    hideChrome();
+                } else {
+                    showChrome();
+                }
+            }
+        });
+        stage.addView(tapLayer, matchParent());
+
         statusView = new TextView(this);
-        statusView.setTextColor(Color.parseColor("#E6FFFFFF"));
+        statusView.setTextColor(colorText());
         statusView.setTextSize(12f);
-        statusView.setPadding(28, 28, 28, 28);
+        statusView.setPadding(dp(10), dp(6), dp(10), dp(6));
+        statusView.setBackground(roundRect(colorChip(), colorStroke(), dp(8)));
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
         lp.gravity = Gravity.TOP | Gravity.START;
+        lp.leftMargin = dp(12);
+        lp.topMargin = dp(12);
         root.addView(statusView, lp);
 
+        buildDock();
+        buildHud();
+        buildSizePanel();
+        buildErrorPanel(root);
+
+        setContentView(root);
+        applyTheme();
+        chromeVisible = true;
+        scheduleHide();
+    }
+
+    private FrameLayout.LayoutParams matchParent() {
+        return new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT);
+    }
+
+    //======================================================================================
+    // 左侧竖排控制条：返回 / 截屏 / 录像 / 分辨率 / 满屏·自适应
+    //======================================================================================
+
+    private void buildDock() {
+        dock = new LinearLayout(this);
+        dock.setOrientation(LinearLayout.VERTICAL);
+        dock.setGravity(Gravity.CENTER);
+
+        dock.addView(chip("返回", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                finish();
+            }
+        }));
+        dock.addView(chip("截屏", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                takeScreenshot();
+                showChrome();
+            }
+        }));
+
+        recordBtn = chip("录屏", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleRecording();
+                // 录屏中按钮要一直可点，不能再自动藏起来
+                if (recording) {
+                    showChrome();
+                    uiHandler.removeCallbacks(hideChromeTask);
+                } else {
+                    showChrome();
+                }
+            }
+        });
+        dock.addView(recordBtn);
+
+        dock.addView(chip("分辨率", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                toggleSizePanel();
+                showChrome();
+            }
+        }));
+
+        modeBtn = chip(fillMode ? "自适应" : "满屏", false, new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                fillMode = !fillMode;
+                getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("fill", fillMode).apply();
+                modeBtn.setText(fillMode ? "自适应" : "满屏");
+                layoutVideo();
+                showChrome();
+            }
+        });
+        dock.addView(modeBtn);
+
+        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        dlp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        dlp.leftMargin = dp(12);
+        root.addView(dock, dlp);
+    }
+
+    /** 右上角 HUD：分辨率 + 帧率，以及亮色/暗色主题切换 */
+    private void buildHud() {
+        hud = new LinearLayout(this);
+        hud.setOrientation(LinearLayout.VERTICAL);
+        hud.setGravity(Gravity.END);
+
+        hudInfo = new TextView(this);
+        hudInfo.setTextSize(12f);
+        hudInfo.setTypeface(android.graphics.Typeface.MONOSPACE);
+        hudInfo.setPadding(dp(10), dp(6), dp(10), dp(6));
+        hudInfo.setBackground(roundRect(colorChip(), colorStroke(), dp(8)));
+        hudInfo.setText("1920×1080 · 30fps");
+        hud.addView(hudInfo);
+
+        FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        hlp.gravity = Gravity.TOP | Gravity.END;
+        hlp.rightMargin = dp(16);
+        hlp.topMargin = dp(12);
+        root.addView(hud, hlp);
+    }
+
+    /** 分辨率选择面板，浮在左侧控制条右边 */
+    private void buildSizePanel() {
+        sizePanel = new LinearLayout(this);
+        sizePanel.setOrientation(LinearLayout.VERTICAL);
+        sizePanel.setPadding(dp(12), dp(10), dp(12), dp(10));
+        sizePanel.setBackground(roundRect(colorChip(), colorStroke(), dp(10)));
+        sizePanel.setVisibility(View.GONE);
+
+        TextView title = new TextView(this);
+        title.setText("选择分辨率");
+        title.setTextColor(colorText());
+        title.setTextSize(12f);
+        sizePanel.addView(title);
+
+        ScrollView scroll = new ScrollView(this);
+        final LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        rows.setId(android.R.id.list);
+        scroll.addView(rows);
+        sizePanel.addView(scroll, new LinearLayout.LayoutParams(dp(190), dp(210)));
+
+        FrameLayout.LayoutParams slp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
+        slp.gravity = Gravity.START | Gravity.CENTER_VERTICAL;
+        slp.leftMargin = dp(112);
+        root.addView(sizePanel, slp);
+    }
+
+    /** 授权/打开失败时的说明面板，带「重试授权 / 重新检测 / 返回」 */
+    private void buildErrorPanel(FrameLayout root) {
         errorPanel = new LinearLayout(this);
         errorPanel.setOrientation(LinearLayout.VERTICAL);
-        errorPanel.setBackgroundColor(Color.parseColor("#F20B0F14"));
-        errorPanel.setPadding(48, 48, 48, 48);
+        errorPanel.setBackgroundColor(lightTheme ? 0xF7FFFFFF : 0xF20B0F14);
+        errorPanel.setPadding(dp(24), dp(24), dp(24), dp(24));
         errorPanel.setVisibility(View.GONE);
 
         errorText = new TextView(this);
-        errorText.setTextColor(Color.parseColor("#E6FFFFFF"));
+        errorText.setTextColor(colorText());
         errorText.setTextSize(13f);
         errorText.setLineSpacing(6f, 1f);
         errorPanel.addView(errorText);
@@ -475,387 +710,509 @@ public class UvcActivity extends Activity implements SurfaceHolder.Callback {
 
         LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        blp.topMargin = 36;
+        blp.topMargin = dp(18);
         errorPanel.addView(buttons, blp);
 
         FrameLayout.LayoutParams elp = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.WRAP_CONTENT);
         elp.gravity = Gravity.CENTER;
+        elp.leftMargin = dp(24);
+        elp.rightMargin = dp(24);
         root.addView(errorPanel, elp);
-
-        buildControlPanel(root);
-
-        setContentView(root);
     }
 
-    //======================================================================================
-    // 画面调节：亮度/对比度/饱和度/色调/锐度/伽马/增益/白平衡/曝光
-    // 采集卡不支持的项不显示；一项都不支持时面板只给一句说明。
-    //======================================================================================
+    private Button chip(String text, boolean accent, View.OnClickListener listener) {
+        Button button = new Button(this);
+        button.setText(text);
+        button.setAllCaps(false);
+        button.setTextSize(13f);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setMinHeight(0);
+        button.setMinimumHeight(0);
+        button.setPadding(dp(16), dp(9), dp(16), dp(9));
+        button.setBackground(roundRect(colorChip(), colorStroke(), dp(22)));
+        button.setTextColor(colorText());
+        button.setOnClickListener(listener);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(8);
+        button.setLayoutParams(lp);
+        chips.add(button);
+        return button;
+    }
 
-    private static final int C_BRIGHTNESS = 1;
-    private static final int C_CONTRAST = 2;
-    private static final int C_SATURATION = 3;
-    private static final int C_HUE = 4;
-    private static final int C_SHARPNESS = 5;
-    private static final int C_GAMMA = 6;
-    private static final int C_GAIN = 7;
-    private static final int C_WB = 8;
-    private static final int C_EXPOSURE = 9;
+    private GradientDrawable roundRect(int fill, int stroke, int radius) {
+        GradientDrawable drawable = new GradientDrawable();
+        drawable.setShape(GradientDrawable.RECTANGLE);
+        drawable.setColor(fill);
+        drawable.setCornerRadius(radius);
+        if (stroke != 0) drawable.setStroke(1, stroke);
+        return drawable;
+    }
 
-    /** UVC 控制传输会在调用线程上阻塞，统一丢到单线程里串行执行，避免卡住 UI。 */
-    private final java.util.concurrent.ExecutorService controlExecutor =
-            java.util.concurrent.Executors.newSingleThreadExecutor();
+    //====================== 主题 ======================
+    private int colorBg() {
+        return lightTheme ? 0xFFF1F4F8 : 0xFF0B0F14;
+    }
 
-    /** 一项可调的 UVC 参数 */
-    private abstract class CtrlItem {
-        final String name;
-        final int flag;
-        volatile int pending = -1;
-        volatile boolean busy;
+    private int colorChip() {
+        return lightTheme ? 0xF7FFFFFF : 0xCC11161D;
+    }
 
-        CtrlItem(String name, int flag) {
-            this.name = name;
-            this.flag = flag;
+    private int colorStroke() {
+        return lightTheme ? 0xFFD6DEE9 : 0x33FFFFFF;
+    }
+
+    private int colorText() {
+        return lightTheme ? 0xFF16202B : 0xF2FFFFFF;
+    }
+
+    private void applyTheme() {
+        if (root != null) root.setBackgroundColor(colorBg());
+        if (stage != null) stage.setBackgroundColor(colorBg());
+        if (statusView != null) {
+            statusView.setTextColor(colorText());
+            statusView.setBackground(roundRect(colorChip(), colorStroke(), dp(8)));
         }
+        if (hudInfo != null) {
+            hudInfo.setTextColor(colorText());
+            hudInfo.setBackground(roundRect(colorChip(), colorStroke(), dp(8)));
+        }
+        if (recordBtn != null) {
+            recordBtn.setText(recording ? "停止" : "录像");
+            recordBtn.setTextColor(recording ? 0xFFFF5A5A : colorText());
+        }
+        for (Button button : chips) {
+            if (button == recordBtn && recording) continue;
+            button.setTextColor(colorText());
+            button.setBackground(roundRect(colorChip(), colorStroke(), dp(22)));
+        }
+        if (sizePanel != null) sizePanel.setBackground(roundRect(colorChip(), colorStroke(), dp(10)));
+        if (errorPanel != null) errorPanel.setBackgroundColor(lightTheme ? 0xF7FFFFFF : 0xF20B0F14);
+        if (errorText != null) errorText.setTextColor(colorText());
+        if (opened) layoutVideo();
+        updateHud();
+    }
 
-        abstract int read();
+    //====================== 画面比例 ======================
+    /** 自适应 = 完整显示画面（contain），满屏 = 裁切铺满（cover）。两者都不拉伸。 */
+    private void layoutVideo() {
+        if (stage == null || surfaceView == null) return;
+        int cw = stage.getWidth();
+        int ch = stage.getHeight();
+        if (cw <= 0 || ch <= 0 || videoWidth <= 0 || videoHeight <= 0) return;
+        float scaleX = cw / (float) videoWidth;
+        float scaleY = ch / (float) videoHeight;
+        float scale = fillMode ? Math.max(scaleX, scaleY) : Math.min(scaleX, scaleY);
+        int w = Math.max(1, Math.round(videoWidth * scale));
+        int h = Math.max(1, Math.round(videoHeight * scale));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(w, h);
+        lp.gravity = Gravity.CENTER;
+        surfaceView.setLayoutParams(lp);
+    }
 
-        abstract void apply(int value);
+    private void updateHud() {
+        if (hudInfo == null) return;
+        String text = videoWidth + "×" + videoHeight + " · "
+                + (videoFps > 0 ? Math.round(videoFps) + "fps" : "—") + " · " + curFormat;
+        hudInfo.setText(text);
+    }
 
-        abstract void reset();
+    //====================== 叠层显隐 ======================
+    // 现在录屏是"帧级"录制（走 UvcGlPipe，只编码视频帧），屏上的按钮不会被录进去，
+    // 所以录屏期间控制条照常显示、可点；点画面可以手动藏起来，再点回来。
+    private void showChrome() {
+        chromeVisible = true;
+        if (dock != null) dock.setVisibility(View.VISIBLE);
+        if (hud != null) hud.setVisibility(View.VISIBLE);
+        if (statusView != null && (errorPanel == null || errorPanel.getVisibility() != View.VISIBLE)) {
+            statusView.setVisibility(View.VISIBLE);
+        }
+        scheduleHide();
+    }
 
-        /** 拖动时值变化很快，只保留最后一次待下发的值 */
-        void requestApply(final int value) {
-            pending = value;
-            if (busy) return;
-            busy = true;
-            controlExecutor.execute(new Runnable() {
+    private void hideChrome() {
+        uiHandler.removeCallbacks(hideChromeTask);
+        chromeVisible = false;
+        if (dock != null) dock.setVisibility(View.GONE);
+        if (hud != null) hud.setVisibility(View.GONE);
+        if (statusView != null) statusView.setVisibility(View.GONE);
+    }
+
+    private void scheduleHide() {
+        uiHandler.removeCallbacks(hideChromeTask);
+        // 录屏中不自动隐藏：录屏按钮要一直能按到，用来停止
+        if (opened && !recording) uiHandler.postDelayed(hideChromeTask, CHROME_TIMEOUT);
+    }
+
+    private void toast(final String text) {
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                Toast.makeText(UvcActivity.this, text, Toast.LENGTH_SHORT).show();
+            }
+        });
+    }
+
+    //====================== 分辨率选择 ======================
+    private void toggleSizePanel() {
+        if (sizePanel == null) return;
+        if (sizePanel.getVisibility() == View.VISIBLE) {
+            sizePanel.setVisibility(View.GONE);
+            return;
+        }
+        LinearLayout rows = (LinearLayout) sizePanel.findViewById(android.R.id.list);
+        if (rows == null) return;
+        rows.removeAllViews();
+        java.util.List<Size> list = listSizes();
+        if (list.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText("读不到这块采集卡的分辨率列表，当前 " + videoWidth + "×" + videoHeight);
+            empty.setTextColor(colorText());
+            empty.setTextSize(12f);
+            rows.addView(empty);
+        }
+        for (final Size size : list) {
+            String label = size.width + "×" + size.height
+                    + (size.fps != null && size.fps.length > 0 ? " · " + Math.round(maxFps(size)) + "fps" : "");
+            Button item = new Button(this);
+            item.setText(label);
+            item.setAllCaps(false);
+            item.setTextSize(12f);
+            item.setMinWidth(0);
+            item.setMinimumWidth(0);
+            item.setPadding(dp(6), dp(4), dp(6), dp(4));
+            item.setBackgroundColor(Color.TRANSPARENT);
+            item.setTextColor(size.width == videoWidth && size.height == videoHeight
+                    ? 0xFFFF8A3D : colorText());
+            item.setOnClickListener(new View.OnClickListener() {
                 @Override
-                public void run() {
-                    try {
-                        while (pending >= 0) {
-                            int value = pending;
-                            pending = -1;
-                            try {
-                                apply(value);
-                            } catch (Throwable ignored) {
-                                // 单项下发失败不影响其它参数
-                            }
-                        }
-                    } finally {
-                        busy = false;
-                    }
+                public void onClick(View v) {
+                    applySize(size);
                 }
             });
+            rows.addView(item, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT));
         }
+        sizePanel.setVisibility(View.VISIBLE);
+        uiHandler.removeCallbacks(hideChromeTask);
     }
 
-    private CtrlItem item(final String name, final int flag, final int kind) {
-        return new CtrlItem(name, flag) {
-            @Override
-            int read() {
-                return readCtrl(kind);
-            }
-
-            @Override
-            void apply(int value) {
-                writeCtrl(kind, value);
-            }
-
-            @Override
-            void reset() {
-                resetCtrl(kind);
-            }
-        };
-    }
-
-    private int readCtrl(int kind) {
+    private java.util.List<Size> listSizes() {
+        java.util.List<Size> result = new java.util.ArrayList<Size>();
+        if (camera == null) return result;
         try {
-            switch (kind) {
-                case C_BRIGHTNESS: return clamp100(camera.getBrightness());
-                case C_CONTRAST: return clamp100(camera.getContrast());
-                case C_SATURATION: return clamp100(camera.getSaturation());
-                case C_HUE: return clamp100(camera.getHue());
-                case C_SHARPNESS: return clamp100(camera.getSharpness());
-                case C_GAMMA: return clamp100(camera.getGamma());
-                case C_GAIN: return clamp100(camera.getGain());
-                case C_WB: return clamp100(camera.getWhiteBlance());
-                case C_EXPOSURE: return clamp100(camera.getExposure());
-                default: return 50;
+            java.util.List<Size> supported = camera.getSupportedSizeList();
+            if (supported == null) return result;
+            java.util.Set<String> seen = new java.util.HashSet<String>();
+            for (Size size : supported) {
+                if (size == null || size.width < 640 || size.height < 360) continue;
+                if (size.type == 9999) continue; // 静态图像格式
+                String key = size.width + "x" + size.height;
+                if (!seen.add(key)) continue;
+                result.add(size);
             }
+            java.util.Collections.sort(result, new java.util.Comparator<Size>() {
+                @Override
+                public int compare(Size a, Size b) {
+                    return b.width * b.height - a.width * a.height;
+                }
+            });
         } catch (Throwable ignored) {
-            return 50;
+            // 读不到就当空列表
         }
+        return result;
     }
 
-    private void writeCtrl(int kind, int value) {
-        switch (kind) {
-            case C_BRIGHTNESS: camera.setBrightness(value); break;
-            case C_CONTRAST: camera.setContrast(value); break;
-            case C_SATURATION: camera.setSaturation(value); break;
-            case C_HUE: camera.setHue(value); break;
-            case C_SHARPNESS: camera.setSharpness(value); break;
-            case C_GAMMA: camera.setGamma(value); break;
-            case C_GAIN: camera.setGain(value); break;
-            case C_WB: camera.setWhiteBlance(value); break;
-            case C_EXPOSURE: camera.setExposure(value); break;
-            default: break;
+    private float maxFps(Size size) {
+        float best = 0f;
+        if (size != null && size.fps != null) {
+            for (float value : size.fps) best = Math.max(best, value);
         }
-        // 回读一次：能读回刚下发的值，说明采集卡确实接受了参数，而不是「发了但没生效」
-        trace("ctrl kind=" + kind + " set=" + value + " readback=" + readCtrl(kind));
+        return best;
     }
 
-    private void resetCtrl(int kind) {
-        switch (kind) {
-            case C_BRIGHTNESS: camera.resetBrightness(); break;
-            case C_CONTRAST: camera.resetContrast(); break;
-            case C_SATURATION: camera.resetSaturation(); break;
-            case C_HUE: camera.resetHue(); break;
-            case C_SHARPNESS: camera.resetSharpness(); break;
-            case C_GAMMA: camera.resetGamma(); break;
-            case C_GAIN: camera.resetGain(); break;
-            case C_WB: camera.resetWhiteBlance(); break;
-            case C_EXPOSURE: camera.resetExposure(); break;
-            default: break;
-        }
-    }
-
-    private static int clamp100(int value) {
-        return value < 0 ? 0 : (value > 100 ? 100 : value);
-    }
-
-    private int dp(int value) {
-        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
-    }
-
-    private void buildControlPanel(FrameLayout root) {
-        controlToggle = new Button(this);
-        controlToggle.setText("画面调节");
-        controlToggle.setVisibility(View.GONE);
-        controlToggle.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                boolean visible = controlPanel.getVisibility() == View.VISIBLE;
-                controlPanel.setVisibility(visible ? View.GONE : View.VISIBLE);
-                controlToggle.setText(visible ? "画面调节" : "收起调节");
-            }
-        });
-        FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-        tlp.gravity = Gravity.BOTTOM | Gravity.START;
-        tlp.leftMargin = dp(12);
-        tlp.bottomMargin = dp(10);
-        root.addView(controlToggle, tlp);
-
-        controlPanel = new LinearLayout(this);
-        controlPanel.setOrientation(LinearLayout.VERTICAL);
-        controlPanel.setBackgroundColor(Color.parseColor("#D90B0F14"));
-        controlPanel.setPadding(dp(14), dp(10), dp(14), dp(10));
-        controlPanel.setVisibility(View.GONE);
-
-        LinearLayout header = new LinearLayout(this);
-        header.setOrientation(LinearLayout.HORIZONTAL);
-        header.setGravity(Gravity.CENTER_VERTICAL);
-        TextView title = new TextView(this);
-        title.setText("画面调节");
-        title.setTextColor(Color.parseColor("#E6FFFFFF"));
-        title.setTextSize(13f);
-        header.addView(title, new LinearLayout.LayoutParams(0,
-                LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        Button close = new Button(this);
-        close.setText("收起");
-        close.setBackgroundColor(Color.TRANSPARENT);
-        close.setTextColor(Color.parseColor("#FF9FB2C6"));
-        close.setTextSize(12f);
-        close.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                controlPanel.setVisibility(View.GONE);
-                controlToggle.setText("画面调节");
-            }
-        });
-        header.addView(close);
-        controlPanel.addView(header);
-
-        ScrollView scroll = new ScrollView(this);
-        controlRows = new LinearLayout(this);
-        controlRows.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(controlRows);
-        LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
-                dp(300), dp(220));
-        controlPanel.addView(scroll, slp);
-
-        controlEmpty = new TextView(this);
-        controlEmpty.setText("这块采集卡没有处理单元（PU），不提供亮度/对比度这类参数调节。\n"
-                + "大多数 MS2109 一类的廉价 HDMI 采集卡都是这种设计，画面本身不受影响。");
-        controlEmpty.setTextColor(Color.parseColor("#FFB8C4D2"));
-        controlEmpty.setTextSize(12f);
-        controlEmpty.setLineSpacing(4f, 1f);
-        controlEmpty.setVisibility(View.GONE);
-        controlPanel.addView(controlEmpty);
-
-        FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.WRAP_CONTENT, FrameLayout.LayoutParams.WRAP_CONTENT);
-        plp.gravity = Gravity.BOTTOM | Gravity.START;
-        plp.leftMargin = dp(12);
-        plp.bottomMargin = dp(62);
-        root.addView(controlPanel, plp);
-    }
-
-    private boolean supports(int flag) {
-        try {
-            return camera != null && camera.supports(flag);
-        } catch (Throwable ignored) {
-            return false;
-        }
-    }
-
-    /** 打开采集卡后探测一次：设备支持哪些 UVC 参数，就只显示哪些滑条。 */
-    private void probeControls() {
-        if (controlsProbed || camera == null) return;
-        controlsProbed = true;
+    /** 切分辨率：先停流，重新协商尺寸，再开流，最后按新比例排版 */
+    private void applySize(final Size target) {
+        if (sizePanel != null) sizePanel.setVisibility(View.GONE);
+        if (camera == null) return;
+        setStatus("正在切换到 " + target.width + "×" + target.height + "…");
         new Thread(new Runnable() {
             @Override
             public void run() {
-                long ctrl = 0;
-                long proc = 0;
+                boolean ok = false;
                 try {
-                    camera.updateCameraParams();
-                    ctrl = camera.controlSupports();
-                    proc = camera.processingSupports();
+                    camera.stopPreview();
                 } catch (Throwable ignored) {
-                    // 读不到支持位就当全不支持
+                    // 没在预览时忽略
                 }
-                final java.util.List<CtrlItem> items = new java.util.ArrayList<CtrlItem>();
-                if (supports(UVCCamera.PU_BRIGHTNESS)) items.add(item("亮度", UVCCamera.PU_BRIGHTNESS, C_BRIGHTNESS));
-                if (supports(UVCCamera.PU_CONTRAST)) items.add(item("对比度", UVCCamera.PU_CONTRAST, C_CONTRAST));
-                if (supports(UVCCamera.PU_SATURATION)) items.add(item("饱和度", UVCCamera.PU_SATURATION, C_SATURATION));
-                if (supports(UVCCamera.PU_HUE)) items.add(item("色调", UVCCamera.PU_HUE, C_HUE));
-                if (supports(UVCCamera.PU_SHARPNESS)) items.add(item("锐度", UVCCamera.PU_SHARPNESS, C_SHARPNESS));
-                if (supports(UVCCamera.PU_GAMMA)) items.add(item("伽马", UVCCamera.PU_GAMMA, C_GAMMA));
-                if (supports(UVCCamera.PU_GAIN)) items.add(item("增益", UVCCamera.PU_GAIN, C_GAIN));
-                if (supports(UVCCamera.PU_WB_TEMP)) items.add(item("白平衡", UVCCamera.PU_WB_TEMP, C_WB));
-                final boolean autoExposure = supports(UVCCamera.CTRL_AE);
-                final boolean manualExposure = supports(UVCCamera.CTRL_AE_ABS);
-                trace("controls ctrl=0x" + Long.toHexString(ctrl) + " proc=0x" + Long.toHexString(proc)
-                        + " puItems=" + items.size() + " ae=" + autoExposure + " aeAbs=" + manualExposure);
-
+                int[] formats = new int[]{UVCCamera.FRAME_FORMAT_MJPEG, UVCCamera.FRAME_FORMAT_YUYV};
+                for (int format : formats) {
+                    try {
+                        camera.setPreviewSize(target.width, target.height, 30, 30, format, 1.0f);
+                        Size actual = camera.getPreviewSize();
+                        if (actual != null) {
+                            curSize = actual;
+                            videoWidth = actual.width;
+                            videoHeight = actual.height;
+                        } else {
+                            videoWidth = target.width;
+                            videoHeight = target.height;
+                        }
+                        videoFps = maxFps(curSize);
+                        if (videoFps <= 0) videoFps = 30f;
+                        curFormat = format == UVCCamera.FRAME_FORMAT_MJPEG ? "MJPEG" : "YUY2";
+                        ok = true;
+                        break;
+                    } catch (Throwable ignored) {
+                        // 试下一种格式
+                    }
+                }
+                final boolean success = ok;
                 runOnUiThread(new Runnable() {
                     @Override
                     public void run() {
-                        applyControls(items, autoExposure, manualExposure);
+                        layoutVideo();
+                        updateHud();
+                        if (success) {
+                            setStatus("已切换 · " + videoWidth + "×" + videoHeight);
+                            startPreview();
+                            showChrome();
+                        } else {
+                            toast("这块采集卡打不开 " + target.width + "×" + target.height);
+                            startPreview();
+                        }
                     }
                 });
             }
         }).start();
     }
 
-    private void applyControls(java.util.List<CtrlItem> items, boolean autoExposure, boolean manualExposure) {
-        if (controlRows == null) return;
-        controlRows.removeAllViews();
-        controlToggle.setVisibility(View.VISIBLE);
-        if (items.isEmpty() && !autoExposure && !manualExposure) {
-            controlEmpty.setVisibility(View.VISIBLE);
+    //====================== 截屏 ======================
+    private void takeScreenshot() {
+        if (!opened) {
+            toast("先打开采集画面再截屏");
             return;
         }
-        controlEmpty.setVisibility(View.GONE);
-
-        for (CtrlItem item : items) addSliderRow(item);
-        if (autoExposure) addAutoExposureRow();
-        if (manualExposure) addSliderRow(item("曝光", UVCCamera.CTRL_AE_ABS, C_EXPOSURE));
-
-        final java.util.List<CtrlItem> all = items;
-        Button reset = new Button(this);
-        reset.setText("恢复默认");
-        reset.setTextSize(12f);
-        reset.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                controlExecutor.execute(new Runnable() {
-                    @Override
-                    public void run() {
-                        for (CtrlItem item : all) {
-                            try {
-                                item.reset();
-                            } catch (Throwable ignored) {
-                                // 单次复位失败忽略
-                            }
-                        }
-                    }
-                });
-                controlsProbed = false;
-                probeControls();
-                setStatus("已恢复采集卡默认画面参数");
-            }
-        });
-        controlRows.addView(reset, new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT));
-    }
-
-    private void addSliderRow(final CtrlItem item) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams boxLp = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        boxLp.bottomMargin = dp(2);
-
-        final TextView label = new TextView(this);
-        int current = item.read();
-        label.setText(item.name + "  " + current + "%");
-        label.setTextColor(Color.parseColor("#E6FFFFFF"));
-        label.setTextSize(12f);
-        box.addView(label);
-
-        SeekBar bar = new SeekBar(this);
-        bar.setMax(100);
-        bar.setProgress(current);
-        bar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                label.setText(item.name + "  " + progress + "%");
-                if (fromUser) item.requestApply(progress);
-            }
-
-            @Override
-            public void onStartTrackingTouch(SeekBar seekBar) {
-            }
-
-            @Override
-            public void onStopTrackingTouch(SeekBar seekBar) {
-            }
-        });
-        box.addView(bar);
-        controlRows.addView(box, boxLp);
-    }
-
-    private void addAutoExposureRow() {
-        final CheckBox box = new CheckBox(this);
-        box.setText("自动曝光");
-        box.setTextColor(Color.parseColor("#E6FFFFFF"));
-        box.setTextSize(12f);
-        try {
-            box.setChecked(camera.getAutoExposure());
-        } catch (Throwable ignored) {
-            box.setChecked(true);
+        final int w = surfaceView.getWidth();
+        final int h = surfaceView.getHeight();
+        if (w <= 0 || h <= 0) {
+            toast("画面还没就绪");
+            return;
         }
-        box.setOnCheckedChangeListener(new android.widget.CompoundButton.OnCheckedChangeListener() {
-            @Override
-            public void onCheckedChanged(android.widget.CompoundButton buttonView, boolean isChecked) {
-                final boolean auto = isChecked;
-                controlExecutor.execute(new Runnable() {
-                    @Override
-                    public void run() {
-                        try {
-                            camera.setAutoExposure(auto);
-                        } catch (Throwable ignored) {
-                            // 设备不支持时忽略
-                        }
+        final Bitmap bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
+        try {
+            PixelCopy.request(surfaceView, bitmap, new PixelCopy.OnPixelCopyFinishedListener() {
+                @Override
+                public void onPixelCopyFinished(int resultCode) {
+                    if (resultCode == PixelCopy.SUCCESS) {
+                        saveScreenshot(bitmap);
+                    } else {
+                        toast("截屏失败（code=" + resultCode + "）");
                     }
-                });
+                    bitmap.recycle();
+                }
+            }, uiHandler);
+        } catch (Throwable error) {
+            toast("截屏失败：" + error.getClass().getSimpleName());
+        }
+    }
+
+    private void saveScreenshot(Bitmap bitmap) {
+        String name = "ANFANG_" + new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
+                .format(new java.util.Date()) + ".png";
+        try {
+            java.io.OutputStream out;
+            String where;
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Images.Media.DISPLAY_NAME, name);
+                values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/安防工具箱");
+                Uri uri = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) throw new java.io.IOException("insert 返回 null");
+                out = getContentResolver().openOutputStream(uri);
+                where = "相册 / Pictures/安防工具箱";
+            } else {
+                java.io.File dir = getExternalFilesDir(Environment.DIRECTORY_PICTURES);
+                if (dir != null && !dir.exists()) dir.mkdirs();
+                java.io.File file = new java.io.File(dir, name);
+                out = new java.io.FileOutputStream(file);
+                where = file.getAbsolutePath();
             }
-        });
-        controlRows.addView(box);
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+            out.flush();
+            out.close();
+            toast("截图已保存：" + where);
+            trace("screenshot saved " + name + " " + bitmap.getWidth() + "x" + bitmap.getHeight());
+        } catch (Throwable error) {
+            toast("截图保存失败：" + error.getClass().getSimpleName());
+            trace("screenshot FAILED " + error);
+        }
+    }
+
+    //====================== 录屏（只录视频帧） ======================
+    // 画面走 UvcGlPipe：采集卡 → GL 纹理 → ①屏幕 ②编码器。录的是纯视频帧，
+    // 屏上按钮/HUD 不会进画面，所以录屏时按钮可以一直显示、随时能点停止。
+    private void toggleRecording() {
+        if (recording) {
+            stopRecording();
+            return;
+        }
+        if (!opened || glPipe == null || !glPipe.isReady()) {
+            toast("画面还没出来，先等预览");
+            return;
+        }
+        java.io.File file = newVideoFile();
+        glPipe.startRecording(file, Math.round(videoFps <= 0 ? 30f : videoFps));
+        recording = true;
+        recordStartedAt = System.currentTimeMillis();
+        recordSeconds = -1;
+        updateRecordButton();
+        uiHandler.removeCallbacks(recordTicker);
+        uiHandler.post(recordTicker);
+        showChrome();
+        toast("开始录屏 · " + videoWidth + "×" + videoHeight + "，再点一次停止");
+        trace("record start " + file.getName() + " " + videoWidth + "x" + videoHeight);
+    }
+
+    private java.io.File newVideoFile() {
+        java.io.File dir = new java.io.File(getExternalFilesDir(null), "videos");
+        if (!dir.exists()) dir.mkdirs();
+        return new java.io.File(dir, "ANFANG_"
+                + new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US)
+                .format(new java.util.Date()) + ".mp4");
+    }
+
+    // 录屏先写 App 私有目录（MediaMuxer 需要普通文件路径），停止后立刻搬到相册可见的
+    // Movies/安防工具箱，这样系统文件管理器、相册都能直接看到，不用再翻 Android/data。
+    private void publishRecording(java.io.File file, long frames) {
+        String name = file.getName();
+        try {
+            String where;
+            if (Build.VERSION.SDK_INT >= 29) {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Video.Media.DISPLAY_NAME, name);
+                values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+                values.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/安防工具箱");
+                values.put(MediaStore.Video.Media.IS_PENDING, 1);
+                Uri uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
+                if (uri == null) throw new java.io.IOException("insert 返回 null");
+                java.io.OutputStream out = getContentResolver().openOutputStream(uri);
+                copyFile(file, out);
+                values.clear();
+                values.put(MediaStore.Video.Media.IS_PENDING, 0);
+                getContentResolver().update(uri, values, null, null);
+                where = "相册 / Movies/安防工具箱";
+            } else {
+                java.io.File dir = new java.io.File(
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "安防工具箱");
+                if (!dir.exists()) dir.mkdirs();
+                java.io.File target = new java.io.File(dir, name);
+                copyFile(file, new java.io.FileOutputStream(target));
+                where = target.getAbsolutePath();
+            }
+            if (!file.delete()) Log.w(TAG, "temp video not deleted: " + file.getAbsolutePath());
+            toast("录屏已保存（" + frames + " 帧）到 " + where + "：" + name);
+            trace("record published " + where + "/" + name + " " + frames + "f");
+        } catch (Throwable error) {
+            toast("录屏已存到 App 目录（写入相册失败：" + error.getClass().getSimpleName() + "）：" + file.getAbsolutePath());
+            trace("record publish FAILED " + error);
+        }
+    }
+
+    private void copyFile(java.io.File source, java.io.OutputStream out) throws java.io.IOException {
+        java.io.InputStream in = new java.io.FileInputStream(source);
+        try {
+            byte[] buffer = new byte[128 * 1024];
+            int read;
+            while ((read = in.read(buffer)) > 0) out.write(buffer, 0, read);
+        } finally {
+            in.close();
+            out.flush();
+            out.close();
+        }
+    }
+
+    // 旧版本录屏留在 Android/data 里，用户看不到。升级后首次进预览页时搬到相册（只搬一次）。
+    private void importOldRecordings() {
+        final java.io.File dir = new java.io.File(getExternalFilesDir(null), "videos");
+        if (!dir.isDirectory()) return;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                java.io.File[] files = dir.listFiles();
+                if (files == null) return;
+                int moved = 0;
+                for (java.io.File file : files) {
+                    if (file == null || !file.isFile() || !file.getName().endsWith(".mp4")) continue;
+                    try {
+                        String name = file.getName();
+                        if (Build.VERSION.SDK_INT >= 29) {
+                            ContentValues values = new ContentValues();
+                            values.put(MediaStore.Video.Media.DISPLAY_NAME, name);
+                            values.put(MediaStore.Video.Media.MIME_TYPE, "video/mp4");
+                            values.put(MediaStore.Video.Media.RELATIVE_PATH, Environment.DIRECTORY_MOVIES + "/安防工具箱");
+                            values.put(MediaStore.Video.Media.IS_PENDING, 1);
+                            Uri uri = getContentResolver().insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values);
+                            if (uri == null) continue;
+                            copyFile(file, getContentResolver().openOutputStream(uri));
+                            values.clear();
+                            values.put(MediaStore.Video.Media.IS_PENDING, 0);
+                            getContentResolver().update(uri, values, null, null);
+                        } else {
+                            java.io.File target = new java.io.File(new java.io.File(
+                                    Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES), "安防工具箱"), name);
+                            copyFile(file, new java.io.FileOutputStream(target));
+                        }
+                        if (file.delete()) moved++;
+                    } catch (Throwable error) {
+                        Log.w(TAG, "import old video failed: " + file.getName(), error);
+                    }
+                }
+                if (moved > 0) {
+                    final int count = moved;
+                    trace("record import old " + count + " -> Movies/安防工具箱");
+                    runOnUiThread(new Runnable() {
+                        @Override
+                        public void run() {
+                            toast("已把之前录的 " + count + " 个视频搬到相册 Movies/安防工具箱");
+                        }
+                    });
+                }
+            }
+        }, "record-import").start();
+    }
+
+    private void updateRecordButton() {
+        if (recordBtn == null) return;
+        if (recording) {
+            long seconds = Math.max(0, recordSeconds < 0
+                    ? (System.currentTimeMillis() - recordStartedAt) / 1000L : recordSeconds);
+            recordBtn.setText("\u25cf " + String.format(java.util.Locale.US, "%02d:%02d",
+                    seconds / 60, seconds % 60));
+            recordBtn.setTextColor(0xFFFFFFFF);
+            recordBtn.setBackground(roundRect(0xFFE23B3B, 0xFFE23B3B, dp(22)));
+        } else {
+            recordBtn.setText("\u5f55\u5c4f");
+            recordBtn.setTextColor(colorText());
+            recordBtn.setBackground(roundRect(colorChip(), colorStroke(), dp(22)));
+        }
+    }
+
+    private void stopRecording() {
+        if (!recording && (glPipe == null || !glPipe.isRecording())) return;
+        recording = false;
+        uiHandler.removeCallbacks(recordTicker);
+        updateRecordButton();
+        toast("正在保存录屏…");
+        trace("record stop requested");
+        if (glPipe != null) glPipe.stopRecording();
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
     }
 
     private UsbDevice pickVideoDevice() {
@@ -914,7 +1271,6 @@ public class UvcActivity extends Activity implements SurfaceHolder.Callback {
                         } else {
                             opened = true;
                             setStatus("已打开 · " + chosen);
-                            probeControls();
                         }
                     }
                 } catch (Throwable throwable) {
@@ -957,8 +1313,14 @@ public class UvcActivity extends Activity implements SurfaceHolder.Callback {
                 try {
                     camera.setPreviewSize(target[0], target[1], 30, 30, format, 1.0f);
                     Size size = camera.getPreviewSize();
-                    String label = (size != null ? size.width + "×" + size.height : target[0] + "×" + target[1])
-                            + " @30fps · " + (format == UVCCamera.FRAME_FORMAT_MJPEG ? "MJPEG" : "YUY2");
+                    curSize = size;
+                    videoWidth = size != null ? size.width : target[0];
+                    videoHeight = size != null ? size.height : target[1];
+                    videoFps = maxFps(size);
+                    if (videoFps <= 0) videoFps = 30f;
+                    curFormat = format == UVCCamera.FRAME_FORMAT_MJPEG ? "MJPEG" : "YUY2";
+                    String label = videoWidth + "×" + videoHeight
+                            + " @" + Math.round(videoFps) + "fps · " + curFormat;
                     Log.i(TAG, "preview size = " + label);
                     return label;
                 } catch (Throwable ignored) {
@@ -969,12 +1331,38 @@ public class UvcActivity extends Activity implements SurfaceHolder.Callback {
         return null;
     }
 
+    /** 建（或按新分辨率重建）GL 管线：采集卡写进来的 Surface 由它提供 */
+    private void ensurePipe() {
+        if (glPipe != null && glPipe.isReady()
+                && pipeW == videoWidth && pipeH == videoHeight) return;
+        releasePipe();
+        glPipe = new UvcGlPipe(videoWidth, videoHeight, pipeListener);
+        pipeW = videoWidth;
+        pipeH = videoHeight;
+        glPipe.setScreenHolder(surfaceView.getHolder());
+    }
+
     private void startPreview() {
         if (camera == null || !opened) return;
         try {
-            camera.setPreviewDisplay(surfaceView.getHolder());
+            ensurePipe();
+            if (glPipe != null && glPipe.isReady()) {
+                camera.setPreviewDisplay(glPipe.getCameraSurface());
+            } else {
+                // GL 起不来时退回库自带渲染：先保证能看，录屏按钮会提示不可用
+                trace("gl pipe unavailable, fallback to native preview");
+                camera.setPreviewDisplay(surfaceView.getHolder());
+            }
             camera.startPreview();
             setStatus("采集中 · " + (device != null ? describe(device) : "UVC"));
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    layoutVideo();
+                    updateHud();
+                    showChrome();
+                }
+            });
         } catch (Throwable throwable) {
             Log.w(TAG, "start preview failed", throwable);
             showError("启动预览失败：" + throwable.getClass().getSimpleName()
@@ -982,19 +1370,53 @@ public class UvcActivity extends Activity implements SurfaceHolder.Callback {
         }
     }
 
+    private final UvcGlPipe.Listener pipeListener = new UvcGlPipe.Listener() {
+        @Override
+        public void onSaved(final java.io.File file, final long bytes, final long frames) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    recording = false;
+                    updateRecordButton();
+                    trace("record saved " + file.getAbsolutePath() + " " + bytes + "B " + frames + "f");
+                    publishRecording(file, frames);
+                    showChrome();
+                }
+            });
+        }
+
+        @Override
+        public void onError(final String message) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    recording = false;
+                    updateRecordButton();
+                    toast(message);
+                    trace("record FAILED " + message);
+                    showChrome();
+                }
+            });
+        }
+    };
+
     @Override
     public void surfaceCreated(SurfaceHolder holder) {
         surfaceReady = true;
+        if (glPipe != null) glPipe.setScreenHolder(holder);
         if (opened) startPreview();
     }
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
+        // 画面矩形变了（切满屏/自适应、转屏）：EGL 窗口面要跟着重建
+        if (glPipe != null) glPipe.setScreenHolder(holder);
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
         surfaceReady = false;
+        if (glPipe != null) glPipe.clearScreen();
         if (camera != null && opened) {
             try {
                 camera.stopPreview();
@@ -1005,6 +1427,7 @@ public class UvcActivity extends Activity implements SurfaceHolder.Callback {
     }
 
     /** 写到 files/uvc-debug.log，真机抓不到 logcat 时用 run-as 拉回来。 */
+
     private void trace(final String message) {
         try {
             java.io.File file = new java.io.File(getFilesDir(), "uvc-debug.log");
@@ -1055,6 +1478,9 @@ public class UvcActivity extends Activity implements SurfaceHolder.Callback {
 
     @Override
     protected void onDestroy() {
+        uiHandler.removeCallbacks(hideChromeTask);
+        uiHandler.removeCallbacks(recordTicker);
+        if (recording) stopRecording();
         stopPermissionPolling();
         try {
             unregisterReceiver(permissionReceiver);
@@ -1062,7 +1488,15 @@ public class UvcActivity extends Activity implements SurfaceHolder.Callback {
             // 未注册成功时忽略
         }
         releaseCamera();
+        releasePipe();
         super.onDestroy();
+    }
+
+    private void releasePipe() {
+        if (glPipe != null) {
+            glPipe.release();
+            glPipe = null;
+        }
     }
 
     private void releaseCamera() {

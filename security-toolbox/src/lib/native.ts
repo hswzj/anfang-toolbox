@@ -185,6 +185,8 @@ declare global {
       wifiScanList: () => string;
       wifiLive: () => string;
       rtspProbe: (ip: string, port: number, user: string, pass: string, paths: string) => void;
+      setTheme?: (mode: string) => void;
+      theme?: () => string;
     };
     __native?: {
       onDevice: (task: string, json: string) => void;

@@ -80,7 +80,7 @@ public class Bridge {
 
     @JavascriptInterface
     public String version() {
-        return "1.11.8";
+        return "1.11.9";
     }
 
     /**

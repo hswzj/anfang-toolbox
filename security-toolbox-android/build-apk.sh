@@ -9,7 +9,7 @@ export JAVA_HOME="${JAVA_HOME:-/home/user/jdk8}"
 export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$HOME/android-sdk}"
 BT="$ANDROID_SDK_ROOT/build-tools/33.0.2"
 PLATFORM="$ANDROID_SDK_ROOT/platforms/android-33/android.jar"
-VERSION="${VERSION:-1.11.8}"
+VERSION="${VERSION:-1.11.9}"
 
 echo "[1/6] 构建前端"
 cd "$WEB" && npm run build >/dev/null

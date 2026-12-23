@@ -1,5 +1,7 @@
 // EXPORTS: IRawDevice, IIsapiData, IIsapiEvent, nativeIsapiAuth, nativeIsapiInfo, nativeIsapiSet, IOnvifInfo, IOnvifEvent, IPreviewState, IProbeResult, IUsbDevice, hasNative, subscribeNative, nativeScan, nativeIpScan, nativePing, nativeTracert, nativeStop, nativeOpenUrl, nativeOnvifConnect, nativeOnvifRefresh, nativeOnvifSet, nativePreviewStart, nativePreviewMove, nativePreviewStop, nativePtz, nativePtzStop, nativeUsbList, nativeUvcOpen, nativeWifiInfo, nativeWifiScan, nativeWifiScanList, nativeRtspProbe
 
+import { ipPrefix, isValidIPv4 } from '@/lib/net';
+
 export interface IRawDevice {
   ip: string;
   ports: number[];
@@ -410,6 +412,21 @@ export interface IWifiAp {
   channel: number;
   band: string;
   capabilities: string;
+}
+
+/** 当前联网网段（IPv4 前三段）：优先取本机活动网卡地址，其次取当前 WiFi 的 IP。 */
+export function nativeSubnetPrefix(): string | null {
+  if (!hasNative()) return null;
+  try {
+    const candidates = [nativeWifiInfo()?.ip, window.AndroidBridge?.localIp?.()];
+    for (const candidate of candidates) {
+      const ip = candidate?.trim();
+      if (ip && isValidIPv4(ip)) return ipPrefix(ip);
+    }
+  } catch {
+    // 个别 ROM 上桥接调用可能抛异常，交给调用方回退默认网段
+  }
+  return null;
 }
 
 export function nativeWifiInfo(): IWifiInfo | null {

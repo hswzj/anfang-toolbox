@@ -8,7 +8,7 @@
 
 ## 下载安装
 
-- 安装包：见 [Releases](https://github.com/hswzj/anfang-toolbox/releases) 里的 `anfang-toolbox-1.11.8.apk`（debug 签名，仅供自用/内测）
+- 安装包：见 [Releases](https://github.com/hswzj/anfang-toolbox/releases) 里的 `anfang-toolbox-1.11.9.apk`（debug 签名，仅供自用/内测）
 - 支持 Android 7.0+（minSdk 24），主要验证机型 vivo X300（Android 17）
 
 ## 功能
@@ -63,7 +63,12 @@ adb install -r build/anfang-toolbox-<version>.apk
 
 ## 版本
 
-当前 **v1.11.8**（versionCode 78，minSdk 24，targetSdk 36）：
+当前 **v1.11.9**（versionCode 79，minSdk 24，targetSdk 36）：
+
+- **启动自动扫描当前网段**：每次打开应用进入设备发现页自动开始扫描，不再展示上次缓存的设备列表；扫描范围默认取本机当前联网网段 `x.y.z.1 - x.y.z.254`
+- **网络工具跟随当前网段**：Ping 探测默认目标改为当前网段网关 `x.y.z.1`，IP 地址扫描默认范围改为 `x.y.z.1-254`；取不到当前网段时回退 `192.168.1.x`
+
+v1.11.8 内容（versionCode 78）：
 
 - **Ping 次数可自定义**：10 次（默认）/ 20 / 30 / 50 / 自定义（1–500）四档下拉 + 包数输入框；原生 `Bridge.ping` 的包数上限从 16 提到 500
 - **修复假丢包**：原先每个包单独起一个 `ping -c 1` 进程，Android 上反复建 socket 会让网关回包偶发被丢，实测 50 包出现 10%~15% 的「假丢包」；改成**单个 `ping -c N -i 0.2 -W 2` 进程连续发包**后，与电脑端结果一致（30 包 0% 丢失）。默认目标地址改为 `192.168.1.1`（网关）

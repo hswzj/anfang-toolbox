@@ -11,7 +11,7 @@ import {
 } from '@/components/ui/select';
 import type { ConsoleTone, IConsoleLine } from '@/data/tools';
 import { isValidIPv4, sleep } from '@/lib/net';
-import { hasNative, nativePing, nativeStop, subscribeNative } from '@/lib/native';
+import { hasNative, nativePing, nativeStop, nativeSubnetPrefix, subscribeNative } from '@/lib/native';
 import { cn } from '@/lib/utils';
 import ConsoleLog from '@/pages/Tools/sections/ConsoleLog';
 import PingChart from '@/pages/Tools/sections/PingChart';
@@ -23,7 +23,7 @@ interface PingToolProps {
 const PRESET_COUNTS = ['10', '20', '30', '50'];
 const DEFAULT_COUNT = 10;
 const MAX_COUNT = 500;
-const DEFAULT_HOST = '192.168.1.1';
+const DEFAULT_PREFIX = '192.168.1';
 
 function clampCount(raw: string) {
   const value = Number.parseInt(raw, 10);
@@ -32,7 +32,11 @@ function clampCount(raw: string) {
 }
 
 export default function PingTool({ initialHost }: PingToolProps) {
-  const [target, setTarget] = useState(initialHost && initialHost.length > 0 ? initialHost : DEFAULT_HOST);
+  // 默认目标跟随手机当前联网网段（网关一般在该网段 .1），取不到时回退 192.168.1.x
+  const [subnetPrefix] = useState(() => nativeSubnetPrefix() ?? DEFAULT_PREFIX);
+  const [target, setTarget] = useState(
+    initialHost && initialHost.length > 0 ? initialHost : `${subnetPrefix}.1`,
+  );
   const [countMode, setCountMode] = useState(String(DEFAULT_COUNT));
   const [customCount, setCustomCount] = useState(String(DEFAULT_COUNT));
   const [samples, setSamples] = useState<Array<number | null>>([]);
@@ -168,7 +172,7 @@ export default function PingTool({ initialHost }: PingToolProps) {
             spellCheck={false}
             onChange={(event) => setTarget(event.target.value)}
             className="h-9 bg-background font-mono text-xs"
-            placeholder="192.168.1.64"
+            placeholder={`${subnetPrefix}.64`}
           />
         </div>
         <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-1">

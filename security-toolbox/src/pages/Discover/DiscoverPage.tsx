@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { MOCK_SCAN_POOL, type ICamera } from '@/data/devices';
-import { loadDevices, saveDevices } from '@/lib/persist';
+import { saveDevices } from '@/lib/persist';
 import { toCamera } from '@/lib/deviceMap';
 import { rangePrefix } from '@/lib/net';
-import { hasNative, nativeScan, nativeStop, parseRawDevice, subscribeNative } from '@/lib/native';
+import { hasNative, nativeScan, nativeStop, nativeSubnetPrefix, parseRawDevice, subscribeNative } from '@/lib/native';
 import ScanPanel from '@/pages/Discover/sections/ScanPanel';
 import DeviceTable from '@/pages/Discover/sections/DeviceTable';
 
@@ -14,14 +14,19 @@ const TICK = 620;
 export default function DiscoverPage() {
   const navigate = useNavigate();
 
-  const [devices, setDevices] = useState<ICamera[]>(() => loadDevices());
+  const [devices, setDevices] = useState<ICamera[]>([]);
   const [status, setStatus] = useState<'idle' | 'scanning' | 'done'>('idle');
   const [progress, setProgress] = useState(0);
   const [nic, setNic] = useState('wlan0');
-  const [range, setRange] = useState('192.168.1.1 - 192.168.1.254');
+  // 默认扫描范围跟随手机当前联网网段，取不到时回退 192.168.1.x
+  const [range, setRange] = useState(() => {
+    const prefix = nativeSubnetPrefix() ?? '192.168.1';
+    return `${prefix}.1 - ${prefix}.254`;
+  });
   const [protocols, setProtocols] = useState<string[]>(['onvif', 'sadp', 'fingerprint']);
   const [onlyCamera, setOnlyCamera] = useState(true);
   const timerRef = useRef<number | null>(null);
+  const autoScanRef = useRef(false);
   const native = hasNative();
 
   useEffect(() => {
@@ -115,6 +120,14 @@ export default function DiscoverPage() {
       }
     }, TICK);
   };
+
+  // 每次打开应用（进入设备发现页）自动扫描当前网段，不展示上次缓存的扫描结果
+  useEffect(() => {
+    if (autoScanRef.current) return;
+    autoScanRef.current = true;
+    startScan();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const cancelScan = () => {
     stopTimer();

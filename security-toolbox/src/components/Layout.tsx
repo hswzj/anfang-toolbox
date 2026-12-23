@@ -15,8 +15,8 @@ const LOCAL_IP =
 const NIC_LABEL = IS_NATIVE ? 'wlan0' : 'eth0';
 const APP_VERSION =
   IS_NATIVE && typeof window !== 'undefined' && window.AndroidBridge
-    ? window.AndroidBridge.version() || '1.11.8'
-    : '1.11.8';
+    ? window.AndroidBridge.version() || '1.11.9'
+    : '1.11.9';
 
 const NAV = [
   { path: '/', label: '设备发现', code: 'DISCOVERY', icon: Radar, desc: '局域网 ONVIF 摄像机搜索' },

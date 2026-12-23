@@ -5,7 +5,7 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { rangePrefix, sleep } from '@/lib/net';
-import { hasNative, nativeIpScan, nativeStop, subscribeNative } from '@/lib/native';
+import { hasNative, nativeIpScan, nativeStop, nativeSubnetPrefix, subscribeNative } from '@/lib/native';
 import { cn } from '@/lib/utils';
 
 interface IHostEntry {
@@ -43,8 +43,10 @@ function kindClass(kind: string) {
 }
 
 export default function IpScanTool() {
-  const [range, setRange] = useState('192.168.1.1-254');
-  const [prefix, setPrefix] = useState('192.168.1');
+  // 默认扫描范围跟随手机当前联网网段，取不到时回退 192.168.1.x
+  const [initialPrefix] = useState(() => nativeSubnetPrefix() ?? '192.168.1');
+  const [range, setRange] = useState(`${initialPrefix}.1-254`);
+  const [prefix, setPrefix] = useState(initialPrefix);
   const [entries, setEntries] = useState<Record<string, IHostEntry>>({});
   const [running, setRunning] = useState(false);
   const [scanned, setScanned] = useState(0);
@@ -163,7 +165,7 @@ export default function IpScanTool() {
             spellCheck={false}
             onChange={(event) => setRange(event.target.value)}
             className="h-9 bg-background font-mono text-xs"
-            placeholder="192.168.1.1-254"
+            placeholder={`${initialPrefix}.1-254`}
           />
         </div>
         {running ? (

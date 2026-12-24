@@ -1,4 +1,4 @@
-// EXPORTS: IRawDevice, IIsapiData, IIsapiEvent, nativeIsapiAuth, nativeIsapiInfo, nativeIsapiSet, IOnvifInfo, IOnvifEvent, IPreviewState, IProbeResult, IUsbDevice, hasNative, subscribeNative, nativeScan, nativeIpScan, nativePing, nativeTracert, nativeStop, nativeOpenUrl, nativeOnvifConnect, nativeOnvifRefresh, nativeOnvifSet, nativePreviewStart, nativePreviewMove, nativePreviewStop, nativePtz, nativePtzStop, nativeUsbList, nativeUvcOpen, nativeWifiInfo, nativeWifiScan, nativeWifiScanList, nativeRtspProbe
+// EXPORTS: IRawDevice, IMacInfo, IIsapiData, IIsapiEvent, nativeIsapiAuth, nativeIsapiInfo, nativeIsapiSet, IOnvifInfo, IOnvifEvent, IPreviewState, IProbeResult, IUsbDevice, IUpdateInfo, hasNative, subscribeNative, nativeScan, nativeIpScan, nativePing, nativeTracert, nativeStop, nativeOpenUrl, nativeOnvifConnect, nativeOnvifRefresh, nativeOnvifSet, nativePreviewStart, nativePreviewMove, nativePreviewStop, nativePtz, nativePtzStop, nativeUsbList, nativeUvcOpen, nativeWifiInfo, nativeWifiScan, nativeWifiScanList, nativeRtspProbe, nativeCheckUpdate, nativeDownloadUpdate, nativeInstallUpdate
 
 import { ipPrefix, isValidIPv4 } from '@/lib/net';
 
@@ -17,6 +17,40 @@ export interface IRawDevice {
   camera?: boolean;
   hints?: string;
 }
+
+/** IP 扫描中由 MAC（ARP / SADP）+ 离线 OUI 库 + 端口融合得出的设备识别结果 */
+export interface IMacInfo {
+  ip: string;
+  busy: boolean;
+  mac: string;
+  vendor: string;
+  brand: string;
+  kind: string;
+  kindLabel: string;
+  confidence: 'high' | 'medium' | 'low';
+  source: 'ARP' | 'SADP';
+  hint: string;
+  randomized: boolean;
+}
+
+/** GitHub Release 在线更新状态事件 */
+export interface IUpdateInfo {
+  action: 'check' | 'download' | 'install';
+  state: 'checking' | 'available' | 'uptodate' | 'downloading' | 'downloaded' | 'installing' | 'error';
+  currentVersion?: string;
+  latestVersion?: string;
+  tag?: string;
+  apkName?: string;
+  apkSize?: number;
+  publishedAt?: string;
+  note?: string;
+  progress?: number;
+  bytes?: number;
+  total?: number;
+  message?: string;
+  canInstall?: boolean;
+}
+export type IUpdateEvent = IUpdateInfo;
 
 export interface IOnvifInfo {
   manufacturer: string;
@@ -130,6 +164,8 @@ export type NativeKind =
   | 'host'
   | 'onvif'
   | 'ip'
+  | 'ipmac'
+  | 'update'
   | 'preview'
   | 'previewlog'
   | 'previewclose'
@@ -148,7 +184,10 @@ interface NativePayload {
   ports?: number[];
   kindLabel?: string;
   hostKind?: string;
+  mac?: string;
+  macs?: IMacInfo[];
   done?: number;
+  update?: IUpdateEvent;
   preview?: IPreviewState;
   previewLog?: string;
   isapi?: IIsapiEvent;
@@ -189,6 +228,10 @@ declare global {
       rtspProbe: (ip: string, port: number, user: string, pass: string, paths: string) => void;
       setTheme?: (mode: string) => void;
       theme?: () => string;
+      checkUpdate?: () => void;
+      autoCheckUpdate?: () => void;
+      downloadUpdate?: () => void;
+      installUpdate?: () => void;
     };
     __native?: {
       onDevice: (task: string, json: string) => void;
@@ -197,6 +240,8 @@ declare global {
       onHost: (task: string, json: string) => void;
       onOnvif: (json: string) => void;
       onIp: (json: string) => void;
+      onIpMac: (json: string) => void;
+      onUpdate: (json: string) => void;
       onPreview: (json: string) => void;
       onPreviewLog: (json: string) => void;
       onPreviewClose: () => void;
@@ -227,6 +272,7 @@ function install() {
           ports: number[];
           kind: string;
           kindLabel: string;
+          mac?: string;
           done: number;
         };
         emit({
@@ -239,10 +285,35 @@ function install() {
           ports: parsed.ports,
           hostKind: parsed.kind,
           kindLabel: parsed.kindLabel,
+          mac: parsed.mac ?? '',
           done: parsed.done,
         });
       } catch {
         // 忽略单条解析失败
+      }
+    },
+    onIpMac: (json) => {
+      try {
+        const parsed = JSON.parse(json) as IMacInfo[];
+        if (Array.isArray(parsed)) {
+          emit({
+            kind: 'ipmac',
+            task: 'ipscan',
+            text: '',
+            tone: 'dim',
+            macs: parsed,
+          });
+        }
+      } catch {
+        // 忽略单批解析失败
+      }
+    },
+    onUpdate: (json) => {
+      try {
+        const parsed = JSON.parse(json) as IUpdateEvent;
+        emit({ kind: 'update', task: 'update', text: parsed.message ?? '', tone: 'dim', update: parsed });
+      } catch {
+        // 忽略解析失败
       }
     },
     onPreview: (json) => {
@@ -320,6 +391,22 @@ export function nativeTracert(host: string) {
 
 export function nativeStop() {
   window.AndroidBridge?.stop();
+}
+
+export function nativeCheckUpdate() {
+  window.AndroidBridge?.checkUpdate?.();
+}
+
+export function nativeAutoCheckUpdate() {
+  window.AndroidBridge?.autoCheckUpdate?.();
+}
+
+export function nativeDownloadUpdate() {
+  window.AndroidBridge?.downloadUpdate?.();
+}
+
+export function nativeInstallUpdate() {
+  window.AndroidBridge?.installUpdate?.();
 }
 
 export function nativeOpenUrl(url: string) {

@@ -8,13 +8,14 @@
 
 ## 下载安装
 
-- 安装包：见 [Releases](https://github.com/hswzj/anfang-toolbox/releases) 里的 `anfang-toolbox-1.11.9.apk`（debug 签名，仅供自用/内测）
+- 安装包：见 [Releases](https://github.com/hswzj/anfang-toolbox/releases) 里最新的 `anfang-toolbox-<version>.apk`（debug 签名，仅供自用/内测）；应用内「在线更新」按钮可直接检测、下载并安装最新版本
 - 支持 Android 7.0+（minSdk 24），主要验证机型 vivo X300（Android 17）
 
 ## 功能
 
 - **设备发现**：局域网网段扫描，支持 ONVIF（WS-Discovery）、海康 SADP、品牌指纹三种探测方式
-- **网络工具**：Ping、IP 地址扫描、Tracert 路由、录像容量估算、WiFi 信号实时监测
+- **网络工具**：Ping、IP 地址扫描（MAC 采集 + 离线 OUI 厂商库 + 端口融合识别设备类型）、Tracert 路由、录像容量估算、WiFi 信号实时监测
+- **在线更新**：从 GitHub Releases 检查最新版本、下载编译好的 APK、按 SHA256SUMS 校验后拉起安装
 - **USB 采集**：UVC 采集卡取流预览（基于 UVCCamera），支持自适应 / 满屏、分辨率切换、截屏、录屏（帧级录制，画面里不含按钮和 HUD，落盘到相册 `Movies/安防工具箱`）
 - **密码库**：常用设备默认口令速查
 - **实时预览**：RTSP 子码流拉流
@@ -61,9 +62,20 @@ adb install -r build/anfang-toolbox-<version>.apk
 
 也可以在 GitHub 上构建：`.github/workflows/build-apk.yml` 在推送 `v*` tag 或手动触发时自动装好 JDK 8 + build-tools 33.0.2，跑同一条 `build-apk.sh`，把 APK 作为 Actions 产物上传，打 tag 时还会自动建 Release 并附上安装包。
 
+发布新版本时只需同步改 `AndroidManifest.xml` 的 `versionCode`/`versionName`、`Bridge.java` 的 `version()`、`build-apk.sh` 的 `VERSION`，然后打 `v<version>` tag 推送；CI 产出的 APK 和 `SHA256SUMS.txt` 会自动成为在线更新的数据源。
+
 ## 版本
 
-当前 **v1.11.9**（versionCode 79，minSdk 24，targetSdk 36）：
+当前 **v1.12.1**（versionCode 81，minSdk 24，targetSdk 36）：
+
+- 在线更新流程验证版本（基于 v1.12.0，移除临时诊断日志）
+
+v1.12.0 内容（versionCode 80）：
+
+- **IP 扫描 MAC 设备识别**：扫描过程中读取内核 `/proc/net/arp` 邻居表并叠加海康 SADP 组播回报的 MAC/型号；内置离线 IEEE OUI 库（`security-toolbox-android/assets/oui.tsv`，MA-L/MA-M/MA-S 共 48919 条），按 MAC 前缀定位厂商，再结合开放端口、网关地址与 SADP 型号推断设备类型（摄像机 / NVR / 路由器 / 交换机 / 打印机 / NAS / 电脑 / 手机 / 门禁 / IoT），展示 MAC、厂商、识别依据与可信度；对本地管理位为 1 的随机 MAC 自动降可信度，不误判厂商
+- **在线更新**：顶栏新增更新入口，冷启动自动检查（10 分钟节流），手动检查强制刷新；读取 `api.github.com/repos/hswzj/anfang-toolbox/releases/latest`，比对版本号后下载最新 APK，校验 `SHA256SUMS.txt`，经 `UpdateFileProvider` 授权拉起系统安装器；Android 8+ 无「安装未知应用」权限时自动跳转设置页
+
+v1.11.9 内容（versionCode 79）：
 
 - **启动自动扫描当前网段**：每次打开应用进入设备发现页自动开始扫描，不再展示上次缓存的设备列表；扫描范围默认取本机当前联网网段 `x.y.z.1 - x.y.z.254`
 - **网络工具跟随当前网段**：Ping 探测默认目标改为当前网段网关 `x.y.z.1`，IP 地址扫描默认范围改为 `x.y.z.1-254`；取不到当前网段时回退 `192.168.1.x`

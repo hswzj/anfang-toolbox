@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Loader2, Play, Radar, Square } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Copy, Loader2, Play, Radar, Square } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -13,25 +13,68 @@ interface IHostEntry {
   ports: number[];
   kind: string;
   kindLabel: string;
+  mac?: string;
+  vendor?: string;
+  brand?: string;
+  confidence?: 'high' | 'medium' | 'low';
+  source?: 'ARP' | 'SADP';
+  hint?: string;
+  randomized?: boolean;
 }
 
 const TOTAL = 254;
 
-const DEMO_BUSY: Record<number, { kind: string; label: string; ports: number[] }> = {
-  1: { kind: 'router', label: '路由器 / 网关', ports: [80, 443] },
-  2: { kind: 'pc', label: '电脑 / 服务器', ports: [445] },
-  10: { kind: 'camera', label: '网络摄像机', ports: [80, 554] },
-  64: { kind: 'camera', label: '网络摄像机', ports: [80, 554, 8000] },
-  65: { kind: 'camera', label: '网络摄像机', ports: [80, 554, 37777] },
-  66: { kind: 'camera', label: '网络摄像机', ports: [80, 554] },
-  88: { kind: 'nas', label: 'NAS 存储', ports: [80, 445] },
-  101: { kind: 'camera', label: '网络摄像机', ports: [80, 554, 2020] },
-  102: { kind: 'camera', label: '网络摄像机', ports: [554, 34567] },
-  110: { kind: 'printer', label: '打印机', ports: [80, 9100] },
-  120: { kind: 'camera', label: '网络摄像机', ports: [80, 8000] },
-  180: { kind: 'camera', label: '网络摄像机', ports: [80, 554, 8899] },
-  200: { kind: 'camera', label: '硬盘录像机', ports: [80, 8000, 37777] },
-  254: { kind: 'router', label: '路由器 / 网关', ports: [443] },
+const DEMO_BUSY: Record<number, Omit<IHostEntry, 'busy' | 'kindLabel'> & { label: string }> = {
+  1: {
+    kind: 'router', label: '水星 MERCURY · 路由器 / 网关', ports: [80, 443],
+    mac: '98:3B:8F:11:20:01', brand: '水星 MERCURY', vendor: 'SHENZHEN MERCURY COMMUNICATION TECHNOLOGIES CO.,LTD.',
+    confidence: 'high', source: 'ARP', hint: 'OUI SHENZHEN MERCURY COMMUNICATION TECHNOLOGIES CO.,LTD. + 网关地址',
+  },
+  2: {
+    kind: 'pc', label: '联想 Lenovo · 电脑 / 服务器', ports: [445, 3389],
+    mac: 'D8:9E:F3:4A:7C:02', brand: '联想 Lenovo', vendor: 'Lenovo (Beijing) Limited',
+    confidence: 'high', source: 'ARP', hint: 'OUI Lenovo (Beijing) Limited + 端口 445,3389',
+  },
+  10: {
+    kind: 'camera', label: '海康威视 · 网络摄像机', ports: [80, 554, 8000],
+    mac: '44:19:B6:3C:10:0A', brand: '海康威视', vendor: 'Hangzhou Hikvision Digital Technology Co.,Ltd.',
+    confidence: 'high', source: 'SADP', hint: 'OUI Hangzhou Hikvision Digital Technology Co.,Ltd. + SADP 型号 DS-2CD3T46',
+  },
+  64: {
+    kind: 'camera', label: '大华 · 网络摄像机', ports: [80, 554, 37777],
+    mac: '3C:EF:F6:64:00:40', brand: '大华', vendor: 'Zhejiang Dahua Technology Co., Ltd.',
+    confidence: 'high', source: 'ARP', hint: 'OUI Zhejiang Dahua Technology Co., Ltd. + 端口 80,554,37777',
+  },
+  65: {
+    kind: 'camera', label: 'TP-LINK · 网络摄像机', ports: [80, 554],
+    mac: '50:C7:BF:65:00:41', brand: 'TP-LINK', vendor: 'TP-LINK TECHNOLOGIES CO.,LTD.',
+    confidence: 'high', source: 'ARP', hint: 'OUI TP-LINK TECHNOLOGIES CO.,LTD. + 端口 80,554',
+  },
+  88: {
+    kind: 'nas', label: '群晖 Synology · NAS 存储', ports: [80, 445, 5000],
+    mac: '90:09:D0:88:00:58', brand: '群晖 Synology', vendor: 'Synology Incorporated',
+    confidence: 'medium', source: 'ARP', hint: 'OUI Synology Incorporated + 端口 80,445,5000',
+  },
+  110: {
+    kind: 'printer', label: '惠普 HP · 打印机', ports: [80, 9100],
+    mac: '3C:52:82:6E:11:0E', brand: '惠普 HP', vendor: 'HP Inc.',
+    confidence: 'high', source: 'ARP', hint: 'OUI HP Inc. + 打印端口 80,9100',
+  },
+  120: {
+    kind: 'nvr', label: '海康威视 · 硬盘录像机 / NVR', ports: [80, 8000, 37777],
+    mac: '68:A0:3E:12:78:C8', brand: '海康威视', vendor: 'Hangzhou Hikvision Digital Technology Co.,Ltd.',
+    confidence: 'high', source: 'SADP', hint: 'OUI Hangzhou Hikvision Digital Technology Co.,Ltd. + SADP 型号 DS-7608NXI',
+  },
+  145: {
+    kind: 'phone', label: '随机 MAC 终端 · 手机 / 移动终端', ports: [],
+    mac: '02:A5:37:8C:91:45', brand: '', vendor: '',
+    confidence: 'low', source: 'ARP', hint: '随机/虚拟 MAC，厂商不可信', randomized: true,
+  },
+  180: {
+    kind: 'switch', label: '新华三 H3C · 交换机', ports: [80, 443],
+    mac: '38:AD:8E:01:80:B4', brand: '新华三 H3C', vendor: 'New H3C Technologies Co., Ltd.',
+    confidence: 'medium', source: 'ARP', hint: 'OUI New H3C Technologies Co., Ltd. + 端口 80,443',
+  },
 };
 
 function kindClass(kind: string) {
@@ -39,7 +82,15 @@ function kindClass(kind: string) {
   if (kind === 'free') return 'border border-border/70 bg-transparent text-muted-foreground/80';
   if (kind === 'router' || kind === 'switch') return 'bg-chart-2/70 text-background';
   if (kind === 'printer' || kind === 'nas') return 'bg-chart-4/70 text-background';
+  if (kind === 'pc') return 'bg-chart-3/75 text-background';
+  if (kind === 'phone' || kind === 'access' || kind === 'iot') return 'bg-chart-5/60 text-background';
   return 'bg-muted-foreground/60 text-background';
+}
+
+function confidenceLabel(confidence?: string) {
+  if (confidence === 'high') return { text: '高', cls: 'border-success/40 bg-success/10 text-success' };
+  if (confidence === 'medium') return { text: '中', cls: 'border-chart-4/40 bg-chart-4/10 text-chart-4' };
+  return { text: '低', cls: 'border-border bg-muted/40 text-muted-foreground' };
 }
 
 export default function IpScanTool() {
@@ -52,6 +103,7 @@ export default function IpScanTool() {
   const [scanned, setScanned] = useState(0);
   const [stopped, setStopped] = useState(false);
   const [expandFree, setExpandFree] = useState(false);
+  const [expandedIp, setExpandedIp] = useState<string | null>(null);
   const cancelledRef = useRef(false);
   const native = hasNative();
 
@@ -63,13 +115,37 @@ export default function IpScanTool() {
         setEntries((prev) => ({
           ...prev,
           [ip]: {
+            ...prev[ip],
             busy: Boolean(event.busy),
             ports: event.ports ?? [],
             kind: event.hostKind ?? (event.busy ? 'unknown' : 'free'),
             kindLabel: event.kindLabel ?? (event.busy ? '未知设备' : '空闲'),
+            mac: event.mac || prev[ip]?.mac,
           },
         }));
         if (typeof event.done === 'number') setScanned(event.done);
+        return;
+      }
+      if (event.kind === 'ipmac' && event.macs?.length) {
+        setEntries((prev) => {
+          const next = { ...prev };
+          for (const item of event.macs) {
+            next[item.ip] = {
+              ...next[item.ip],
+              busy: true,
+              mac: item.mac,
+              vendor: item.vendor,
+              brand: item.brand,
+              kind: item.kind,
+              kindLabel: item.kindLabel,
+              confidence: item.confidence,
+              source: item.source,
+              hint: item.hint,
+              randomized: item.randomized,
+            };
+          }
+          return next;
+        });
         return;
       }
       if (event.kind === 'done' && event.task === 'ipscan') {
@@ -97,6 +173,7 @@ export default function IpScanTool() {
     return result;
   }, [entries, prefix]);
 
+  const macCount = useMemo(() => busyList.filter(([, value]) => Boolean(value.mac)).length, [busyList]);
   const scannedCount = Object.keys(entries).length;
   const busyCount = busyList.length;
   const freeCount = freeList.length;
@@ -107,6 +184,7 @@ export default function IpScanTool() {
     setEntries({});
     setScanned(0);
     setStopped(false);
+    setExpandedIp(null);
     cancelledRef.current = false;
   };
 
@@ -128,7 +206,19 @@ export default function IpScanTool() {
       setEntries((prev) => ({
         ...prev,
         [ip]: demo
-          ? { busy: true, ports: demo.ports, kind: demo.kind, kindLabel: demo.label }
+          ? {
+              busy: true,
+              ports: demo.ports,
+              kind: demo.kind,
+              kindLabel: demo.label,
+              mac: demo.mac,
+              vendor: demo.vendor,
+              brand: demo.brand,
+              confidence: demo.confidence,
+              source: demo.source,
+              hint: demo.hint,
+              randomized: demo.randomized,
+            }
           : { busy: false, ports: [], kind: 'free', kindLabel: '空闲' },
       }));
       setScanned(i);
@@ -218,6 +308,10 @@ export default function IpScanTool() {
             style={{ width: `${progress}%` }}
           />
         </div>
+        <div className="mt-1.5 flex items-center justify-between font-mono text-[10px] text-muted-foreground">
+          <span>MAC 识别 {macCount} / {busyCount} 台在线设备</span>
+          <span>离线 OUI 库 · ARP + SADP</span>
+        </div>
       </div>
 
       <Tabs defaultValue="busy">
@@ -234,32 +328,79 @@ export default function IpScanTool() {
           {busyList.length === 0 ? (
             <div className="flex flex-col items-center justify-center gap-2 rounded-md border border-border bg-card/30 px-6 py-8 text-center">
               <Radar className={cn('size-5 text-muted-foreground', running && 'animate-pulse text-primary')} />
-              <p className="text-xs text-muted-foreground">{running ? '正在扫描地址占用情况…' : '暂无占用记录'}</p>
+              <p className="text-xs text-muted-foreground">{running ? '正在扫描地址占用与 MAC 信息…' : '暂无占用记录'}</p>
             </div>
           ) : (
             <div className="divide-y divide-border rounded-md border border-border">
-              {busyList.map(([ip, entry]) => (
-                <div key={ip} className="flex items-center gap-3 px-3 py-2.5">
-                  <span
-                    className={cn(
-                      'size-1.5 shrink-0 rounded-full',
-                      entry.kind === 'camera' || entry.kind === 'nvr' ? 'bg-primary' : 'bg-muted-foreground',
+              {busyList.map(([ip, entry]) => {
+                const conf = confidenceLabel(entry.confidence);
+                const open = expandedIp === ip;
+                return (
+                  <div key={ip}>
+                    <div className="flex items-center gap-2 px-3 py-2.5 sm:gap-3">
+                      <span
+                        className={cn(
+                          'size-1.5 shrink-0 rounded-full',
+                          entry.kind === 'camera' || entry.kind === 'nvr' ? 'bg-primary' : 'bg-muted-foreground',
+                        )}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                          <span className="font-mono text-xs text-foreground">{ip}</span>
+                          <span className="min-w-0 truncate text-[11px] text-foreground/90">{entry.kindLabel}</span>
+                        </div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[10px] text-muted-foreground">
+                          {entry.mac ? (
+                            <span className="text-chart-2">{entry.mac}</span>
+                          ) : (
+                            <span className="italic opacity-70">MAC 未获取</span>
+                          )}
+                          {entry.ports.length > 0 && <span>{entry.ports.join(', ')}</span>}
+                          {entry.source && <span>{entry.source}</span>}
+                          {entry.confidence && (
+                            <span className={cn('rounded-sm border px-1 py-px text-[9px]', conf.cls)}>
+                              {conf.text}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label={open ? '收起识别依据' : '展开识别依据'}
+                        className="shrink-0 p-1 text-muted-foreground active:text-foreground"
+                        onClick={() => setExpandedIp(open ? null : ip)}
+                      >
+                        {open ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`复制 ${ip}`}
+                        className="shrink-0 text-muted-foreground active:text-foreground"
+                        onClick={() => copy(ip, `${ip} 已复制`)}
+                      >
+                        <Copy className="size-3.5" />
+                      </button>
+                    </div>
+                    {open && (
+                      <div className="space-y-1 border-t border-border/60 bg-card/30 px-3 py-2 font-mono text-[10px] leading-relaxed text-muted-foreground">
+                        <div>MAC 地址：{entry.mac || '未获取（防火墙或 ARP 缓存未命中）'}</div>
+                        {entry.vendor && <div>OUI 厂商：{entry.vendor}</div>}
+                        {entry.brand && <div>归一化品牌：{entry.brand}</div>}
+                        <div>识别依据：{entry.hint || '仅根据开放端口推断'}</div>
+                        {entry.mac && (
+                          <button
+                            type="button"
+                            className="mt-1 rounded-sm border border-border px-2 py-1 text-foreground active:bg-accent"
+                            onClick={() => copy(entry.mac!, `${entry.mac} 已复制`)}
+                          >
+                            复制 MAC
+                          </button>
+                        )}
+                      </div>
                     )}
-                  />
-                  <span className="font-mono text-xs text-foreground">{ip}</span>
-                  <span className="min-w-0 flex-1 truncate text-[11px] text-muted-foreground">{entry.kindLabel}</span>
-                  <span className="hidden shrink-0 font-mono text-[10px] text-muted-foreground sm:block">
-                    {entry.ports.join(', ')}
-                  </span>
-                  <button
-                    type="button"
-                    className="shrink-0 text-muted-foreground active:text-foreground"
-                    onClick={() => copy(ip, `${ip} 已复制`)}
-                  >
-                    <Copy className="size-3.5" />
-                  </button>
-                </div>
-              ))}
+                  </div>
+                );
+              })}
             </div>
           )}
         </TabsContent>
@@ -328,7 +469,7 @@ export default function IpScanTool() {
             return (
               <div
                 key={last}
-                title={entry ? `${ip} · ${entry.kindLabel}` : ip}
+                title={entry ? `${ip} · ${entry.kindLabel}${entry.mac ? ` · ${entry.mac}` : ''}` : ip}
                 className={cn(
                   'grid h-6 place-items-center rounded-[3px] font-mono text-[9.5px] tabular-nums transition-colors',
                   state === 'pending' ? 'bg-border/55 text-background/70' : kindClass(state),
@@ -353,8 +494,12 @@ export default function IpScanTool() {
             打印机 / NAS
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="size-2 rounded-[2px] bg-muted-foreground/60" />
-            其他在线设备
+            <span className="size-2 rounded-[2px] bg-chart-3/75" />
+            电脑 / 服务器
+          </span>
+          <span className="flex items-center gap-1.5">
+            <span className="size-2 rounded-[2px] bg-chart-5/60" />
+            手机 / 门禁 / IoT
           </span>
           <span className="flex items-center gap-1.5">
             <span className="size-2 rounded-[2px] border border-border/70" />
@@ -367,10 +512,10 @@ export default function IpScanTool() {
         {running ? (
           <>
             <Loader2 className="mt-0.5 size-3 shrink-0 animate-spin" />
-            正在并发探测常见端口并补发 ICMP，结果实时回填到上方网格。
+            正在并发探测端口 + ICMP，并读取内核 ARP 表与 SADP 回报识别 MAC 设备…
           </>
         ) : (
-          '判定方式：常见端口 TCP 探测 + ICMP 补探。开启防火墙且不响应 ICMP 的终端可能被误判为空闲。'
+          '识别原理：MAC 来源为内核 ARP 表与海康 SADP 组播；离线 IEEE OUI 库（MA-L/M/M/S）确定厂商，再结合开放端口 / 网关地址推断设备类型。随机 MAC（本地管理位）不采信厂商；开启防火墙且不回 ARP/ICMP 的设备可能拿不到 MAC。'
         )}
       </p>
     </div>

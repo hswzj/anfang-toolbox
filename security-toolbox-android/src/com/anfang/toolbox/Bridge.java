@@ -37,6 +37,7 @@ import java.net.Socket;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -80,7 +81,40 @@ public class Bridge {
 
     @JavascriptInterface
     public String version() {
-        return "1.11.9";
+        return "1.12.1";
+    }
+
+    // ------------------------------------------------------------ GitHub 在线更新
+
+    private Updater.Callback updateCallback() {
+        return new Updater.Callback() {
+            @Override
+            public void onEvent(String json) {
+                call("window.__native&&window.__native.onUpdate(" + quote(json) + ");");
+            }
+        };
+    }
+
+    /** 用户手动点「检查更新」：强制请求 GitHub API。 */
+    @JavascriptInterface
+    public void checkUpdate() {
+        Updater.check(activity.getApplicationContext(), updateCallback(), true);
+    }
+
+    /** 冷启动自动检查：10 分钟节流，避免频繁打 API。 */
+    @JavascriptInterface
+    public void autoCheckUpdate() {
+        Updater.check(activity.getApplicationContext(), updateCallback(), false);
+    }
+
+    @JavascriptInterface
+    public void downloadUpdate() {
+        Updater.download(activity.getApplicationContext(), updateCallback());
+    }
+
+    @JavascriptInterface
+    public void installUpdate() {
+        Updater.install(activity, updateCallback());
     }
 
     /**
@@ -1099,8 +1133,45 @@ public class Bridge {
 
     private void doIpScan(String base, int token) {
         emitLine("ipscan", "扫描 " + base + ".1 - " + base + ".254 的地址占用情况", "dim");
+        MacIdentifier.load(activity.getApplicationContext());
         final AtomicInteger busyCount = new AtomicInteger(0);
         final AtomicInteger doneCount = new AtomicInteger(0);
+        final Set<String> busyIps = Collections.synchronizedSet(new HashSet<String>());
+        final Set<String> emittedMac = Collections.synchronizedSet(new HashSet<String>());
+        final Map<String, String> macMap = new ConcurrentHashMap<String, String>();
+        final Map<String, String> sadpMacMap = new ConcurrentHashMap<String, String>();
+        final Map<String, String> sadpModelMap = new ConcurrentHashMap<String, String>();
+        final Map<String, int[]> portsMap = new ConcurrentHashMap<String, int[]>();
+
+        // 海康 SADP 组播回报自带 MAC 和型号，是 ARP 表之外最可靠的补充来源
+        Map<String, SadpDevice> sadpAll = sadpDiscovery(token);
+        for (Map.Entry<String, SadpDevice> entry : sadpAll.entrySet()) {
+            SadpDevice dev = entry.getValue();
+            if (dev == null) continue;
+            String mac = MacIdentifier.normalizeMac(dev.mac);
+            if (mac != null) {
+                macMap.put(entry.getKey(), mac);
+                sadpMacMap.put(entry.getKey(), mac);
+                if (!dev.model.isEmpty()) sadpModelMap.put(entry.getKey(), dev.model);
+            }
+        }
+        emitLine("ipscan", "SADP 回报 " + sadpAll.size() + " 台 · 开始端口探测与 ARP 解析 …", "dim");
+
+        // ARP 缓存轮询：端口探测 / Ping 触发内核 ARP 后，实时把 MAC 与厂商识别结果补推给前端
+        final boolean[] arpDone = new boolean[]{false};
+        Thread arpThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (!arpDone[0] && token == runToken) {
+                    macMap.putAll(MacIdentifier.readArp());
+                    emitMacUpdates(busyIps, macMap, sadpMacMap, sadpModelMap, portsMap, emittedMac);
+                    try { Thread.sleep(600); } catch (InterruptedException ignored) { }
+                }
+            }
+        });
+        arpThread.setDaemon(true);
+        arpThread.start();
+
         ExecutorService pool = Executors.newFixedThreadPool(64);
 
         for (int i = 1; i <= 254; i++) {
@@ -1115,7 +1186,14 @@ public class Bridge {
                         if (probe(ip, port, 130)) open.add(port);
                     }
                     boolean busy = !open.isEmpty();
-                    if (!busy) busy = pingHost(ip);
+                    if (busy) {
+                        busyIps.add(ip);
+                        // 端口已通说明内核已发 ARP；若还没拿到 MAC，再补一次 ICMP 促成 ARP 解析
+                        if (!macMap.containsKey(ip)) pingHost(ip);
+                    } else {
+                        busy = pingHost(ip);
+                    }
+                    if (busy) busyIps.add(ip);
 
                     String kind = "free";
                     String kindLabel = "空闲";
@@ -1133,10 +1211,16 @@ public class Bridge {
                     }
 
                     int[] ports = toArray(open);
+                    if (busy) {
+                        portsMap.put(ip, ports);
+                        macMap.putAll(MacIdentifier.readArp());
+                    }
+                    String mac = busy ? safeMac(macMap.get(ip)) : "";
                     StringBuilder json = new StringBuilder("{");
                     json.append("\"ip\":").append(quote(ip));
                     json.append(",\"busy\":").append(busy);
                     json.append(",\"ports\":").append(portArray(ports));
+                    json.append(",\"mac\":").append(quote(mac));
                     json.append(",\"kind\":").append(quote(kind));
                     json.append(",\"kindLabel\":").append(quote(kindLabel));
                     json.append(",\"done\":").append(doneCount.incrementAndGet());
@@ -1153,10 +1237,58 @@ public class Bridge {
         } catch (InterruptedException ignored) {
             // ignore
         }
+        arpDone[0] = true;
+        macMap.putAll(MacIdentifier.readArp());
+        emitMacUpdates(busyIps, macMap, sadpMacMap, sadpModelMap, portsMap, emittedMac);
         if (token != runToken) return;
         int busy = busyCount.get();
-        emitLine("ipscan", "扫描完成 · 已占用 " + busy + " 个 · 空闲 " + (254 - busy) + " 个", "ok");
+        int macHits = emittedMac.size();
+        emitLine("ipscan", "扫描完成 · 已占用 " + busy + " 个 · 空闲 " + (254 - busy)
+                + " 个 · MAC 识别 " + macHits + " 个", "ok");
         emitDone("ipscan");
+    }
+
+    private static String safeMac(String mac) {
+        String value = MacIdentifier.normalizeMac(mac);
+        return value == null ? "" : value;
+    }
+
+    /** 把新解析出的 MAC 连同 OUI 厂商 / 设备类型判断批量推给前端。 */
+    private void emitMacUpdates(Set<String> busyIps, Map<String, String> macMap,
+                                Map<String, String> sadpMacMap, Map<String, String> sadpModelMap,
+                                Map<String, int[]> portsMap, Set<String> emittedMac) {
+        StringBuilder array = new StringBuilder("[");
+        boolean first = true;
+        synchronized (busyIps) {
+            for (String ip : busyIps) {
+                String mac = safeMac(macMap.get(ip));
+                if (mac.isEmpty()) continue;
+                String sadpMac = sadpMacMap.get(ip);
+                String sadpModel = sadpModelMap.get(ip);
+                String key = ip + "|" + mac + "|" + (sadpModel == null ? "" : sadpModel);
+                if (!emittedMac.add(key)) continue;
+                String source = mac.equals(sadpMac) ? "SADP" : "ARP";
+                int[] ports = portsMap.get(ip);
+                if (ports == null) ports = new int[0];
+                MacIdentifier.Info info = MacIdentifier.identify(ip, mac, ports, sadpModel, source);
+                if (!first) array.append(',');
+                first = false;
+                array.append("{\"ip\":").append(quote(ip));
+                array.append(",\"busy\":true");
+                array.append(",\"mac\":").append(quote(info.mac));
+                array.append(",\"vendor\":").append(quote(info.vendor));
+                array.append(",\"brand\":").append(quote(info.brand));
+                array.append(",\"kind\":").append(quote(info.kind));
+                array.append(",\"kindLabel\":").append(quote(info.kindLabel));
+                array.append(",\"confidence\":").append(quote(info.confidence));
+                array.append(",\"source\":").append(quote(info.source));
+                array.append(",\"hint\":").append(quote(info.hint));
+                array.append(",\"randomized\":").append(info.randomized).append('}');
+            }
+        }
+        if (first) return;
+        array.append(']');
+        call("window.__native&&window.__native.onIpMac(" + quote(array.toString()) + ");");
     }
 
     private String quickKind(List<Integer> ports) {

@@ -4,6 +4,7 @@ import { KeyRound, Moon, Radar, ShieldCheck, Sun, Usb, Wrench } from 'lucide-rea
 import { Toaster } from 'sonner';
 import { cn } from '@/lib/utils';
 import LiveTimestamp from '@/components/LiveTimestamp';
+import UpdateChecker from '@/components/UpdateChecker';
 import { hasNative } from '@/lib/native';
 import { getTheme, setTheme, subscribeTheme, type ThemeMode } from '@/lib/theme';
 
@@ -15,8 +16,8 @@ const LOCAL_IP =
 const NIC_LABEL = IS_NATIVE ? 'wlan0' : 'eth0';
 const APP_VERSION =
   IS_NATIVE && typeof window !== 'undefined' && window.AndroidBridge
-    ? window.AndroidBridge.version() || '1.11.9'
-    : '1.11.9';
+    ? window.AndroidBridge.version() || '1.12.1'
+    : '1.12.1';
 
 const NAV = [
   { path: '/', label: '设备发现', code: 'DISCOVERY', icon: Radar, desc: '局域网 ONVIF 摄像机搜索' },
@@ -129,6 +130,7 @@ export const Layout = () => {
             >
               {IS_NATIVE ? '实机' : '演示'}
             </span>
+            <UpdateChecker />
             <button
               type="button"
               onClick={toggleTheme}

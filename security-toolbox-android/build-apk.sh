@@ -48,7 +48,16 @@ fi
 "$BT/zipalign" -f 4 build/unsigned.apk build/aligned.apk
 
 echo "[6/6] 签名"
-KS="$HOME/.android/debug.keystore"
+if [ -n "${ANFANG_KEYSTORE:-}" ]; then
+  KS="$ANFANG_KEYSTORE"
+else
+  KS="$HOME/.android/debug.keystore"
+  # CI 上首次构建时从仓库内置证书还原，确保与本地 / 历史版本签名一致，可互相覆盖安装
+  if [ ! -f "$KS" ] && [ -f "$ROOT/debug.keystore.b64" ]; then
+    mkdir -p "$(dirname "$KS")"
+    base64 -d "$ROOT/debug.keystore.b64" > "$KS"
+  fi
+fi
 [ -f "$KS" ] || "$JAVA_HOME/bin/keytool" -genkeypair -keystore "$KS" -alias androiddebugkey \
   -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
   -dname "CN=Android Debug,O=Android,C=US"

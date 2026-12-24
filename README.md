@@ -57,7 +57,7 @@ TARGET_SDK=36 ./build-apk.sh
 adb install -r build/anfang-toolbox-<version>.apk
 ```
 
-工具链：JDK 8、Android SDK build-tools 33.0.2。签名用仓库内 `security-toolbox-android/debug.keystore`（debug 证书，`storepass` / `keypass` 均为 `android`，alias `androiddebugkey`），这样本地和 CI 出来的包签名一致，可以互相覆盖升级；想换自己的密钥时用 `ANFANG_KEYSTORE=/path/to/your.keystore` 覆盖。
+工具链：JDK 8、Android SDK build-tools 33.0.2。签名用仓库内 `security-toolbox-android/debug.keystore.b64`（base64 编码的 debug 证书，构建时还原到 `~/.android/debug.keystore`，`storepass` / `keypass` 均为 `android`，alias `androiddebugkey`），这样本地和 CI 出来的包签名一致，可以互相覆盖升级；想换自己的密钥时用 `ANFANG_KEYSTORE=/path/to/your.keystore` 覆盖。
 
 也可以在 GitHub 上构建：`.github/workflows/build-apk.yml` 在推送 `v*` tag 或手动触发时自动装好 JDK 8 + build-tools 33.0.2，跑同一条 `build-apk.sh`，把 APK 作为 Actions 产物上传，打 tag 时还会自动建 Release 并附上安装包。
 

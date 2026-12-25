@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Download, ExternalLink, RefreshCw, X } from 'lucide-react';
+import { CheckCircle2, Download, ExternalLink, RefreshCw, Settings2, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import {
@@ -7,18 +7,33 @@ import {
   nativeAutoCheckUpdate,
   nativeCheckUpdate,
   nativeDownloadUpdate,
+  nativeGetUpdateSource,
   nativeInstallUpdate,
   nativeOpenUrl,
+  nativeSetUpdateSource,
   subscribeNative,
   type IUpdateInfo,
 } from '@/lib/native';
 import { cn } from '@/lib/utils';
 
 const RELEASES_URL = 'https://github.com/hswzj/anfang-toolbox/releases';
+const DEFAULT_SOURCE = 'http://wzj423.wicp.net:8088/version.json';
+
+function hostOf(url: string | undefined): string {
+  if (!url) return '';
+  try {
+    return new URL(url).host;
+  } catch {
+    return url.replace(/^https?:\/\//, '').split('/')[0];
+  }
+}
 
 export default function UpdateChecker() {
   const [open, setOpen] = useState(false);
   const [info, setInfo] = useState<IUpdateInfo | null>(null);
+  const [source, setSource] = useState('');
+  const [editing, setEditing] = useState(false);
+  const [sourceInput, setSourceInput] = useState('');
   const notifiedRef = useRef(false);
   const openRef = useRef(false);
   const native = hasNative();
@@ -26,6 +41,7 @@ export default function UpdateChecker() {
 
   useEffect(() => {
     if (!native) return;
+    setSource(nativeGetUpdateSource() || DEFAULT_SOURCE);
     const unsubscribe = subscribeNative((event) => {
       if (event.kind !== 'update' || !event.update) return;
       const next = event.update;
@@ -47,11 +63,18 @@ export default function UpdateChecker() {
   const downloading = info?.state === 'downloading';
   const available = info?.state === 'available' || info?.state === 'downloaded';
   const hasUpdate = Boolean(info && (info.state === 'available' || info.state === 'downloaded'));
+  const shownSource = info?.source || hostOf(info?.sourceUrl) || hostOf(source) || 'wzj423.wicp.net:8088';
+  const shownSourceUrl = source || info?.sourceUrl || DEFAULT_SOURCE;
+
+  const openDialog = () => {
+    if (native) setSource(nativeGetUpdateSource() || DEFAULT_SOURCE);
+    setOpen(true);
+  };
 
   const check = () => {
     if (!native) return;
     notifiedRef.current = true;
-    setInfo({ action: 'check', state: 'checking', message: '正在检查 GitHub 最新版本…' });
+    setInfo({ action: 'check', state: 'checking', message: '正在检查更新…' });
     nativeCheckUpdate();
   };
 
@@ -72,6 +95,21 @@ export default function UpdateChecker() {
     nativeInstallUpdate();
   };
 
+  const startEdit = () => {
+    setSourceInput(source === DEFAULT_SOURCE ? '' : source);
+    setEditing(true);
+  };
+
+  const saveSource = () => {
+    if (!native) return;
+    const value = sourceInput.trim();
+    setEditing(false);
+    notifiedRef.current = true;
+    setSource(value || DEFAULT_SOURCE);
+    setInfo({ action: 'check', state: 'checking', message: '正在切换更新源…' });
+    nativeSetUpdateSource(value);
+  };
+
   const openReleases = () => {
     if (native) nativeOpenUrl(RELEASES_URL);
     else window.open(RELEASES_URL, '_blank', 'noopener,noreferrer');
@@ -81,7 +119,7 @@ export default function UpdateChecker() {
     <>
       <button
         type="button"
-        onClick={() => setOpen(true)}
+        onClick={openDialog}
         aria-label="在线更新"
         title="在线更新"
         className="relative grid size-8 shrink-0 place-items-center rounded-md border border-border bg-card text-muted-foreground transition-colors hover:border-primary/50 hover:text-primary active:scale-95"
@@ -102,17 +140,17 @@ export default function UpdateChecker() {
             onClick={(event) => event.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-3">
-              <div>
+              <div className="min-w-0">
                 <h2 className="text-sm font-semibold">在线更新</h2>
-                <p className="mt-0.5 font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
-                  GITHUB RELEASES · hswzj/anfang-toolbox
+                <p className="mt-0.5 truncate font-mono text-[10px] uppercase tracking-[0.14em] text-muted-foreground">
+                  个人源 · {shownSource} · 失败回退 GITHUB
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => setOpen(false)}
                 aria-label="关闭"
-                className="grid size-7 place-items-center rounded-md text-muted-foreground active:bg-accent"
+                className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground active:bg-accent"
               >
                 <X className="size-4" />
               </button>
@@ -121,7 +159,7 @@ export default function UpdateChecker() {
             <div className="mt-4 space-y-2 rounded-md border border-border bg-background/60 p-3 font-mono text-[11px]">
               <div className="flex items-center justify-between">
                 <span className="text-muted-foreground">当前版本</span>
-                <span>{info?.currentVersion || '1.12.1'}</span>
+                <span>{info?.currentVersion || '1.13.0'}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-muted-foreground">最新版本</span>
@@ -129,16 +167,65 @@ export default function UpdateChecker() {
                   {info?.latestVersion || (native ? '检查中…' : '—')}
                 </span>
               </div>
+              <div className="flex items-center justify-between gap-3">
+                <span className="shrink-0 text-muted-foreground">更新源</span>
+                <span className="truncate text-right">{shownSource}</span>
+              </div>
               {info?.apkName && (
-                <div className="flex items-center justify-between text-muted-foreground">
-                  <span>安装包</span>
-                  <span className="truncate pl-4 text-right">
+                <div className="flex items-center justify-between gap-3 text-muted-foreground">
+                  <span className="shrink-0">安装包</span>
+                  <span className="truncate text-right">
                     {info.apkName}
                     {info.apkSize ? ` (${(info.apkSize / 1024 / 1024).toFixed(2)} MB)` : ''}
                   </span>
                 </div>
               )}
             </div>
+
+            {editing ? (
+              <div className="mt-2 space-y-2 rounded-md border border-border bg-background/60 p-3">
+                <p className="font-mono text-[10px] text-muted-foreground">
+                  更新源地址（version.json 完整地址，留空恢复默认）
+                </p>
+                <input
+                  value={sourceInput}
+                  onChange={(event) => setSourceInput(event.target.value)}
+                  placeholder={DEFAULT_SOURCE}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  className="w-full rounded border border-border bg-card px-2 py-1.5 font-mono text-[11px] text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-primary"
+                />
+                <div className="flex gap-2">
+                  <Button type="button" size="sm" className="h-7 px-3 text-xs" onClick={saveSource}>
+                    保存并检查
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 px-2 text-xs text-muted-foreground"
+                    onClick={() => setEditing(false)}
+                  >
+                    取消
+                  </Button>
+                </div>
+              </div>
+            ) : (
+              <div className="mt-2 flex items-center justify-between gap-2">
+                <span className="truncate font-mono text-[10px] text-muted-foreground" title={shownSourceUrl}>
+                  {shownSourceUrl}
+                </span>
+                <button
+                  type="button"
+                  onClick={startEdit}
+                  className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground active:bg-accent"
+                >
+                  <Settings2 className="size-3" />
+                  切换更新源
+                </button>
+              </div>
+            )}
 
             {info?.note && (
               <div className="mt-3 max-h-32 overflow-y-auto whitespace-pre-wrap rounded-md border border-border bg-background/40 p-2.5 font-mono text-[10px] leading-relaxed text-muted-foreground">
@@ -168,7 +255,7 @@ export default function UpdateChecker() {
               )}
             >
               {native
-                ? info?.message || '点击「检查更新」从 GitHub 获取最新编译版本'
+                ? info?.message || '点击「检查更新」获取最新编译版本'
                 : '演示环境：在线更新需在安卓真机运行，可直接打开 GitHub Releases 下载安装包。'}
             </p>
 
@@ -213,7 +300,7 @@ export default function UpdateChecker() {
             </div>
 
             <p className="mt-3 border-t border-border pt-2.5 font-mono text-[10px] leading-relaxed text-muted-foreground">
-              更新包来自 GitHub Release 的 APK 资产，下载后按 SHA256SUMS.txt 校验完整性；安装时若系统提示「未知来源」，请允许本应用安装应用后返回点击「安装更新」。
+              更新优先从个人服务器（飞牛 NAS · wzj423.wicp.net）获取，连不上时自动回退 GitHub Releases；下载后按 SHA256 校验完整性。安装时若系统提示「未知来源」，请允许本应用安装应用后返回点击「安装更新」。
             </p>
           </div>
         </div>

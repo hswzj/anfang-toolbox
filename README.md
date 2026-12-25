@@ -15,7 +15,7 @@
 
 - **设备发现**：局域网网段扫描，支持 ONVIF（WS-Discovery）、海康 SADP、品牌指纹三种探测方式
 - **网络工具**：Ping、IP 地址扫描（MAC 采集 + 离线 OUI 厂商库 + 端口融合识别设备类型）、Tracert 路由、录像容量估算、WiFi 信号实时监测
-- **在线更新**：从 GitHub Releases 检查最新版本、下载编译好的 APK、按 SHA256SUMS 校验后拉起安装
+- **在线更新**：优先从个人更新源（飞牛 NAS，`http://wzj423.wicp.net:8088/version.json`）与 GitHub Releases 并行检查、取版本号最高者，下载编译好的 APK 后用清单 `sha256` / `SHA256SUMS.txt` 校验完整性，再拉起系统安装
 - **USB 采集**：UVC 采集卡取流预览（基于 UVCCamera），支持自适应 / 满屏、分辨率切换、截屏、录屏（帧级录制，画面里不含按钮和 HUD，落盘到相册 `Movies/安防工具箱`）
 - **密码库**：常用设备默认口令速查
 - **实时预览**：RTSP 子码流拉流
@@ -62,11 +62,48 @@ adb install -r build/anfang-toolbox-<version>.apk
 
 也可以在 GitHub 上构建：`.github/workflows/build-apk.yml` 在推送 `v*` tag 或手动触发时自动装好 JDK 8 + build-tools 33.0.2，跑同一条 `build-apk.sh`，把 APK 作为 Actions 产物上传，打 tag 时还会自动建 Release 并附上安装包。
 
-发布新版本时只需同步改 `AndroidManifest.xml` 的 `versionCode`/`versionName`、`Bridge.java` 的 `version()`、`build-apk.sh` 的 `VERSION`，然后打 `v<version>` tag 推送；CI 产出的 APK 和 `SHA256SUMS.txt` 会自动成为在线更新的数据源。
+发布新版本时要做的：
+
+1. 同步改 `AndroidManifest.xml` 的 `versionCode`/`versionName`、`Bridge.java` 的 `version()`、`build-apk.sh` 的 `VERSION`，打 `v<version>` tag 推送，CI 自动构建并发布 GitHub Release（兜底源）；
+2. 把新 APK、`SHA256SUMS.txt` 和 `version.json` 放进 NAS 的 `/vol1/1000/AppUpdate`（SMB：`\\192.168.1.250\AppUpdate`），覆盖 `version.json` 即可让已装旧版的用户收到更新。
+
+个人更新源部署（飞牛 NAS，一次性）：
+
+```bash
+# 在飞牛 Docker 里跑一个只读 nginx，把 /vol1/1000/AppUpdate 发布到 NAS 的 8088 端口
+docker run -d --name anfang-update --restart unless-stopped \
+  -p 8088:80 \
+  -v /vol1/1000/AppUpdate:/usr/share/nginx/html:ro \
+  -v /vol1/1000/AppUpdate/.nginx/default.conf:/etc/nginx/conf.d/default.conf:ro \
+  docker.m.daocloud.io/library/nginx:alpine
+```
+
+路由器上做端口映射：**外部 8088（TCP）→ 内网 192.168.1.250:8088**；域名 `wzj423.wicp.net` 已通过 DDNS 指向公网 IPv4，任何网络下访问 `http://wzj423.wicp.net:8088/version.json` 即可拿到清单。`version.json` 为简洁清单格式（`version` / `note` / `apk` / `size` / `sha256`，APK 与 `SHA256SUMS.txt` 写相对文件名、按清单地址解析）：
+
+```json
+{
+  "version": "1.13.0",
+  "tag": "v1.13.0",
+  "published_at": "2026-12-25T22:00:00+08:00",
+  "note": "更新说明",
+  "apk": "anfang-toolbox-1.13.0.apk",
+  "size": 1856923,
+  "sha256": "<64 位 sha256>",
+  "sha_file": "SHA256SUMS.txt"
+}
+```
+
+注意：`/vol1/1000/AppUpdate` 目录默认权限 `700`，nginx worker 需要能进入，至少 `chmod o+rx /vol1/1000/AppUpdate /vol1/1000/AppUpdate/.nginx` 并让清单/APK 文件 `o+r`。
 
 ## 版本
 
-当前 **v1.12.1**（versionCode 81，minSdk 24，targetSdk 36）：
+当前 **v1.13.0**（versionCode 83，minSdk 24，targetSdk 36）：
+
+- **个人更新源优先 + GitHub 兜底**：并行请求飞牛 NAS 的 `version.json` 与 GitHub `releases/latest`，取版本号最高的一个；版本相同时优先个人源，个人源连不上/缺文件时自动用 GitHub。清单兼容 GitHub Release 资产结构和简洁 `version.json` 两种格式
+- **更新弹窗**：显示当前版本、最新版本、更新源、安装包；新增「切换更新源」可手动填写其它 `version.json` 地址（留空恢复默认），保存后立即重新检查
+- **校验**：下载完成按清单内联 `sha256` 或 `SHA256SUMS.txt` 校验，不匹配直接丢弃并报错
+
+v1.12.1（versionCode 81）：
 
 - 在线更新流程验证版本（基于 v1.12.0，移除临时诊断日志）
 

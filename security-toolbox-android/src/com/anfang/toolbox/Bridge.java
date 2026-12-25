@@ -81,10 +81,10 @@ public class Bridge {
 
     @JavascriptInterface
     public String version() {
-        return "1.12.1";
+        return "1.13.0";
     }
 
-    // ------------------------------------------------------------ GitHub 在线更新
+    // ------------------------------------------------------------ 在线更新（个人源优先 + GitHub 兜底）
 
     private Updater.Callback updateCallback() {
         return new Updater.Callback() {
@@ -115,6 +115,18 @@ public class Bridge {
     @JavascriptInterface
     public void installUpdate() {
         Updater.install(activity, updateCallback());
+    }
+
+    /** 修改更新源（version.json 地址，留空恢复默认个人源），保存后立即重新检查。 */
+    @JavascriptInterface
+    public void setUpdateSource(String url) {
+        Updater.setSource(activity.getApplicationContext(), url, updateCallback());
+    }
+
+    /** 当前生效的更新源地址，供界面回显。 */
+    @JavascriptInterface
+    public String getUpdateSource() {
+        return Updater.getSource(activity.getApplicationContext());
     }
 
     /**

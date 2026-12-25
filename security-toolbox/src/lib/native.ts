@@ -1,4 +1,4 @@
-// EXPORTS: IRawDevice, IMacInfo, IIsapiData, IIsapiEvent, nativeIsapiAuth, nativeIsapiInfo, nativeIsapiSet, IOnvifInfo, IOnvifEvent, IPreviewState, IProbeResult, IUsbDevice, IUpdateInfo, hasNative, subscribeNative, nativeScan, nativeIpScan, nativePing, nativeTracert, nativeStop, nativeOpenUrl, nativeOnvifConnect, nativeOnvifRefresh, nativeOnvifSet, nativePreviewStart, nativePreviewMove, nativePreviewStop, nativePtz, nativePtzStop, nativeUsbList, nativeUvcOpen, nativeWifiInfo, nativeWifiScan, nativeWifiScanList, nativeRtspProbe, nativeCheckUpdate, nativeDownloadUpdate, nativeInstallUpdate
+// EXPORTS: IRawDevice, IMacInfo, IIsapiData, IIsapiEvent, nativeIsapiAuth, nativeIsapiInfo, nativeIsapiSet, IOnvifInfo, IOnvifEvent, IPreviewState, IProbeResult, IUsbDevice, IUpdateInfo, hasNative, subscribeNative, nativeScan, nativeIpScan, nativePing, nativeTracert, nativeStop, nativeOpenUrl, nativeOnvifConnect, nativeOnvifRefresh, nativeOnvifSet, nativePreviewStart, nativePreviewMove, nativePreviewStop, nativePtz, nativePtzStop, nativeUsbList, nativeUvcOpen, nativeWifiInfo, nativeWifiScan, nativeWifiScanList, nativeRtspProbe, nativeCheckUpdate, nativeDownloadUpdate, nativeInstallUpdate, nativeSetUpdateSource, nativeGetUpdateSource
 
 import { ipPrefix, isValidIPv4 } from '@/lib/net';
 
@@ -49,6 +49,10 @@ export interface IUpdateInfo {
   total?: number;
   message?: string;
   canInstall?: boolean;
+  /** 本次结果的更新源名称（如 wzj423.wicp.net:8088 / GitHub） */
+  source?: string;
+  /** 本次结果的更新源清单地址 */
+  sourceUrl?: string;
 }
 export type IUpdateEvent = IUpdateInfo;
 
@@ -232,6 +236,8 @@ declare global {
       autoCheckUpdate?: () => void;
       downloadUpdate?: () => void;
       installUpdate?: () => void;
+      setUpdateSource?: (url: string) => void;
+      getUpdateSource?: () => string;
     };
     __native?: {
       onDevice: (task: string, json: string) => void;
@@ -407,6 +413,20 @@ export function nativeDownloadUpdate() {
 
 export function nativeInstallUpdate() {
   window.AndroidBridge?.installUpdate?.();
+}
+
+/** 修改更新源（version.json 地址；传空串恢复默认个人源），原生侧保存后立即重新检查。 */
+export function nativeSetUpdateSource(url: string) {
+  window.AndroidBridge?.setUpdateSource?.(url);
+}
+
+/** 读取当前生效的更新源地址。 */
+export function nativeGetUpdateSource(): string {
+  try {
+    return window.AndroidBridge?.getUpdateSource?.() ?? '';
+  } catch {
+    return '';
+  }
 }
 
 export function nativeOpenUrl(url: string) {

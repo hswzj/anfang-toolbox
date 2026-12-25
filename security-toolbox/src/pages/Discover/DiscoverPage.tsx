@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { toast } from 'sonner';
 import { MOCK_SCAN_POOL, type ICamera } from '@/data/devices';
-import { saveDevices } from '@/lib/persist';
+import { loadDevices, saveDevices } from '@/lib/persist';
 import { toCamera } from '@/lib/deviceMap';
 import { rangePrefix } from '@/lib/net';
 import { hasNative, nativeScan, nativeStop, nativeSubnetPrefix, parseRawDevice, subscribeNative } from '@/lib/native';
@@ -10,13 +10,17 @@ import ScanPanel from '@/pages/Discover/sections/ScanPanel';
 import DeviceTable from '@/pages/Discover/sections/DeviceTable';
 
 const TICK = 620;
+// 每次打开 App 只在首次进入设备发现页时自动扫描一次；切到其它页再回来不再重复扫描（仍需手动扫描时点按钮）。
+// 放在模块级：页面卸载重挂不会重置，只有 WebView 页面重载（App 重新打开 / 进程重建）才会清零。
+let autoScanDone = false;
 
 export default function DiscoverPage() {
   const navigate = useNavigate();
 
-  const [devices, setDevices] = useState<ICamera[]>([]);
-  const [status, setStatus] = useState<'idle' | 'scanning' | 'done'>('idle');
-  const [progress, setProgress] = useState(0);
+  // 切回本页且未重新扫描时直接显示上次结果，不再自动扫一遍
+  const [devices, setDevices] = useState<ICamera[]>(() => loadDevices());
+  const [status, setStatus] = useState<'idle' | 'scanning' | 'done'>(() => (loadDevices().length > 0 ? 'done' : 'idle'));
+  const [progress, setProgress] = useState(() => (loadDevices().length > 0 ? 100 : 0));
   const [nic, setNic] = useState('wlan0');
   // 默认扫描范围跟随手机当前联网网段，取不到时回退 192.168.1.x
   const [range, setRange] = useState(() => {
@@ -26,7 +30,6 @@ export default function DiscoverPage() {
   const [protocols, setProtocols] = useState<string[]>(['onvif', 'sadp', 'fingerprint']);
   const [onlyCamera, setOnlyCamera] = useState(true);
   const timerRef = useRef<number | null>(null);
-  const autoScanRef = useRef(false);
   const native = hasNative();
 
   useEffect(() => {
@@ -121,10 +124,10 @@ export default function DiscoverPage() {
     }, TICK);
   };
 
-  // 每次打开应用（进入设备发现页）自动扫描当前网段，不展示上次缓存的扫描结果
+  // 每次打开应用（进入设备发现页）仅自动扫描一次；之后切页回来保留上次结果，不重复扫描
   useEffect(() => {
-    if (autoScanRef.current) return;
-    autoScanRef.current = true;
+    if (autoScanDone) return;
+    autoScanDone = true;
     startScan();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);

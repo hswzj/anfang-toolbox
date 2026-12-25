@@ -226,8 +226,8 @@ public class Fingerprint {
         if (port <= 0) return "";
         Socket socket = new Socket();
         try {
-            socket.connect(new InetSocketAddress(ip, port), 700);
-            socket.setSoTimeout(1200);
+            socket.connect(new InetSocketAddress(ip, port), 450);
+            socket.setSoTimeout(650);
             OutputStream out = socket.getOutputStream();
             String request = "GET / HTTP/1.1\r\nHost: " + ip + "\r\nUser-Agent: Mozilla/5.0 (Linux; Android) "
                     + "SecurityKit/1.2\r\nAccept: text/html,application/xhtml+xml,*/*\r\nConnection: close\r\n\r\n";
@@ -244,8 +244,8 @@ public class Fingerprint {
     private static String readRtsp(String ip) {
         Socket socket = new Socket();
         try {
-            socket.connect(new InetSocketAddress(ip, 554), 700);
-            socket.setSoTimeout(1200);
+            socket.connect(new InetSocketAddress(ip, 554), 450);
+            socket.setSoTimeout(650);
             OutputStream out = socket.getOutputStream();
             out.write(("OPTIONS rtsp://" + ip + ":554/ RTSP/1.0\r\nCSeq: 1\r\nUser-Agent: SecurityKit/1.2\r\n\r\n")
                     .getBytes("UTF-8"));

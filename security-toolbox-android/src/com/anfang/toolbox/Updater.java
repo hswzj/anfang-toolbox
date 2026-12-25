@@ -49,7 +49,7 @@ public class Updater {
     private static final String REPO = "hswzj/anfang-toolbox";
     private static final String GITHUB_LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest";
     /** 默认个人更新源：飞牛 NAS 上的版本清单；清单里的相对路径按清单地址解析 */
-    private static final String DEFAULT_PRIMARY = "http://wzj423.wicp.net:8088/version.json";
+    private static final String DEFAULT_PRIMARY = "http://wzj423.wicp.net:8088/anfang-tools/version.json";
     /** PackageInstaller 会话结果广播动作 */
     public static final String ACTION_INSTALL_RESULT = "com.anfang.toolbox.action.INSTALL_RESULT";
     private static volatile Callback installCallback;

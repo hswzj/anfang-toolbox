@@ -117,7 +117,7 @@ export default function UpdateChecker() {
             <div className="mt-4 space-y-2 rounded-md border border-border bg-background/60 p-3 font-mono text-[11px]">
               <div className="flex items-center justify-between">
                 <span className="text-muted-foreground">当前版本</span>
-                <span>{info?.currentVersion || '1.13.3'}</span>
+                <span>{info?.currentVersion || '1.13.4'}</span>
               </div>
               <div className="flex items-center justify-between">
                 <span className="text-muted-foreground">最新版本</span>

@@ -26,6 +26,7 @@ import android.webkit.WebView;
 import android.widget.Toast;
 
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
 import java.net.DatagramPacket;
 import java.net.Inet4Address;
@@ -34,9 +35,13 @@ import java.net.InetSocketAddress;
 import java.net.MulticastSocket;
 import java.net.NetworkInterface;
 import java.net.Socket;
+import java.nio.channels.SelectionKey;
+import java.nio.channels.Selector;
+import java.nio.channels.SocketChannel;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Enumeration;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -62,6 +67,10 @@ public class Bridge {
     /** 系统对 startScan 有节流（前台大约 2 分钟 4 次），这里再兜一层，防止页面连点把扫描额度打空。 */
     private volatile long lastScanAt = 0L;
     private static final int[] PROBE_PORTS = {80, 81, 443, 554, 2020, 8000, 8080, 34567, 37777, 8899};
+    /** 组播探测（WS-Discovery / SADP）：收到首包后静默 DISCOVERY_QUIET_MS 即收尾，最长等 DISCOVERY_MAX_MS。 */
+    private static final long DISCOVERY_MAX_MS = 1800L;
+    private static final long DISCOVERY_QUIET_MS = 550L;
+    private static final long DISCOVERY_RESEND_MS = 450L;
     private static final int[] IP_SCAN_PORTS = {80, 443, 22, 23, 81, 445, 554, 2020, 3389, 8000, 8080, 9100, 34567, 37777};
     private static final Pattern XADDR = Pattern.compile("http://(\\d{1,3}(?:\\.\\d{1,3}){3})");
     private static final Pattern NAME = Pattern.compile("onvif://www\\.onvif\\.org/name/([^<\\s]+)");
@@ -81,7 +90,7 @@ public class Bridge {
 
     @JavascriptInterface
     public String version() {
-        return "1.13.3";
+        return "1.13.4";
     }
 
     // ------------------------------------------------------------ 在线更新（个人源优先 + GitHub 兜底）
@@ -952,84 +961,240 @@ public class Bridge {
             doIpScan(base, token);
             return;
         }
+        long scanStart = System.currentTimeMillis();
         Set<String> seen = Collections.synchronizedSet(new LinkedHashSet<String>());
-        Map<String, String> names = new LinkedHashMap<String, String>();
+        final Map<String, String> names = Collections.synchronizedMap(new LinkedHashMap<String, String>());
         final Map<String, SadpDevice> sadpAll = new ConcurrentHashMap<String, SadpDevice>();
 
         emitLine(task, "扫描网段 " + base + ".1 - " + base + ".254", "dim");
 
-        if ("scan".equals(task)) {
-            emitLine(task, "发送 WS-Discovery 组播探测 239.255.255.250:3702 …", "dim");
-            Map<String, String> discovered = wsDiscovery(token);
-            for (Map.Entry<String, String> entry : discovered.entrySet()) {
-                if (token != runToken) return;
-                names.put(entry.getKey(), entry.getValue());
+        ExecutorService fpPool = Executors.newFixedThreadPool(24);
+
+        // 1) WS-Discovery 与海康 SADP 并行组播探测；各自收到首包后安静 550ms 即收尾（最长 1.8s）
+        Thread wsThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                names.putAll(wsDiscovery(token));
             }
-            emitLine(task, "海康 SADP 私有探测 239.255.255.250:37020 …", "dim");
-            Map<String, SadpDevice> sadp = sadpDiscovery(token);
-            sadpAll.putAll(sadp);
-            emitLine(task, "组播应答 " + discovered.size() + " 台 · SADP " + sadp.size() + " 台，开始端口探测与指纹识别 …", "dim");
+        });
+        Thread sadpThread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                sadpAll.putAll(sadpDiscovery(token));
+            }
+        });
+        wsThread.setDaemon(true);
+        sadpThread.setDaemon(true);
+        emitLine(task, "组播探测 WS-Discovery / 海康 SADP …", "dim");
+        wsThread.start();
+        sadpThread.start();
+        try {
+            wsThread.join(2600L);
+            sadpThread.join(2600L);
+        } catch (InterruptedException ignored) {
+            // ignore
+        }
+        if (token != runToken) {
+            fpPool.shutdownNow();
+            return;
         }
 
-        ExecutorService pool = Executors.newFixedThreadPool(48);
-        for (int i = 1; i <= 254; i++) {
-            final String ip = base + "." + i;
-            pool.execute(new Runnable() {
-                @Override
-                public void run() {
-                    if (token != runToken) return;
-                    List<Integer> open = new ArrayList<Integer>();
-                    for (int port : PROBE_PORTS) {
+        // 2) 组播已应答的设备单独快速测端口并立刻推送结果，不等 254 个地址扫完
+        Log.i(TAG, "scan discovery " + (System.currentTimeMillis() - scanStart) + "ms ws=" + names.size()
+                + " sadp=" + sadpAll.size());
+        Set<String> discovered = new LinkedHashSet<String>();
+        discovered.addAll(sadpAll.keySet());
+        discovered.addAll(names.keySet());
+        emitLine(task, "组播应答 WS-Discovery " + names.size() + " 台 · SADP " + sadpAll.size()
+                + " 台，开始全网段并发端口探测 …", "dim");
+        if (!discovered.isEmpty()) {
+            Map<String, int[]> quickTargets = new LinkedHashMap<String, int[]>();
+            for (String ip : discovered) {
+                if (token != runToken) break;
+                quickTargets.put(ip, PROBE_PORTS);
+            }
+            Map<String, List<Integer>> quickOpen = probeTargets(quickTargets, 350, token);
+            for (final String ip : discovered) {
+                if (token != runToken) break;
+                if (!seen.add(ip)) continue;
+                final int[] ports = toPortArray(quickOpen.get(ip), true);
+                final boolean answered = names.containsKey(ip);
+                final String name = answered ? names.get(ip) : "";
+                final SadpDevice sadpInfo = sadpDevice(sadpAll, ip);
+                fpPool.execute(new Runnable() {
+                    @Override
+                    public void run() {
                         if (token != runToken) return;
-                        if (probe(ip, port, 260)) open.add(port);
+                        emitDetailed(ip, ports, answered, name, sadpInfo);
                     }
-                    if (open.isEmpty()) return;
-                    int[] ports = new int[open.size()];
-                    for (int k = 0; k < ports.length; k++) ports[k] = open.get(k);
-                    boolean isNew = seen.add(ip);
-                    if ("scan".equals(task)) {
-                        if (isNew) {
-                            boolean answered = names.containsKey(ip);
-                            String name = answered ? names.get(ip) : "";
-                            emitDetailed(ip, ports, answered, name, sadpDevice(sadpAll, ip));
-                        }
-                    } else {
-                        StringBuilder builder = new StringBuilder();
-                        for (int k = 0; k < ports.length; k++) {
-                            if (k > 0) builder.append(',');
-                            builder.append(ports[k]);
-                        }
-                        emitLine(task, "发现主机 " + ip + "  开放: " + builder, "ok");
-                    }
-                }
-            });
+                });
+            }
         }
-        pool.shutdown();
+
+        // 3) 剩余地址一次性非阻塞并发探测（SocketChannel + Selector），不再每个 IP 十个端口逐个等超时
+        Map<String, int[]> targets = new LinkedHashMap<String, int[]>();
+        for (int i = 1; i <= 254; i++) {
+            String ip = base + "." + i;
+            if (!seen.contains(ip)) targets.put(ip, PROBE_PORTS);
+        }
+        if (!targets.isEmpty()) {
+            Map<String, List<Integer>> openMap = probeTargets(targets, 300, token);
+            Log.i(TAG, "scan ports " + (System.currentTimeMillis() - scanStart) + "ms targets="
+                    + targets.size() + " hosts=" + openMap.size());
+            for (final Map.Entry<String, List<Integer>> entry : openMap.entrySet()) {
+                if (token != runToken) break;
+                final String ip = entry.getKey();
+                if (!seen.add(ip)) continue;
+                final int[] ports = toPortArray(entry.getValue(), false);
+                fpPool.execute(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (token != runToken) return;
+                        emitDetailed(ip, ports, false, "", null);
+                    }
+                });
+            }
+        }
+
+        fpPool.shutdown();
         try {
-            pool.awaitTermination(180, TimeUnit.SECONDS);
+            fpPool.awaitTermination(20, TimeUnit.SECONDS);
         } catch (InterruptedException ignored) {
             // ignore
         }
         if (token != runToken) return;
 
-        if ("scan".equals(task)) {
-            for (Map.Entry<String, SadpDevice> entry : sadpAll.entrySet()) {
-                if (token != runToken) return;
-                if (seen.add(entry.getKey())) {
-                    emitDetailed(entry.getKey(), new int[]{80}, true, names.containsKey(entry.getKey())
-                            ? names.get(entry.getKey()) : "", entry.getValue());
-                }
-            }
-            for (Map.Entry<String, String> entry : names.entrySet()) {
-                if (token != runToken) return;
-                if (seen.add(entry.getKey())) {
-                    emitDetailed(entry.getKey(), new int[]{80}, true, entry.getValue(), null);
-                }
-            }
-        }
-
+        Log.i(TAG, "scan done " + (System.currentTimeMillis() - scanStart) + "ms devices=" + seen.size());
         emitLine(task, "扫描完成，共发现 " + seen.size() + " 台设备", seen.isEmpty() ? "warn" : "ok");
         emitDone(task);
+    }
+
+    private static class PortTarget {
+        String ip;
+        int port;
+    }
+
+    private static void recordOpen(Map<String, List<Integer>> open, String ip, int port) {
+        synchronized (open) {
+            List<Integer> list = open.get(ip);
+            if (list == null) {
+                list = new ArrayList<Integer>();
+                open.put(ip, list);
+            }
+            if (!list.contains(port)) list.add(port);
+        }
+    }
+
+    private int[] toPortArray(List<Integer> ports, boolean fallback80) {
+        if (ports == null || ports.isEmpty()) return fallback80 ? new int[]{80} : new int[0];
+        List<Integer> sorted = new ArrayList<Integer>(ports);
+        Collections.sort(sorted);
+        int[] array = new int[sorted.size()];
+        for (int i = 0; i < array.length; i++) array[i] = sorted.get(i);
+        return array;
+    }
+
+    /**
+     * 并发端口探测（非阻塞 NIO）：把 targets 内所有 (ip, port) 一次性发起非阻塞 connect，
+     * 用 Selector 等待最多 timeoutMs，连上的记为开放端口。
+     * 每批最多同时发起 640 个连接；老机型 fd 上限偏小时自动减半批大小重试。
+     */
+    private Map<String, List<Integer>> probeTargets(Map<String, int[]> targets, int timeoutMs, int token) {
+        final Map<String, List<Integer>> open = new HashMap<String, List<Integer>>();
+        List<PortTarget> all = new ArrayList<PortTarget>();
+        Map<String, InetAddress> addrs = new HashMap<String, InetAddress>();
+        for (Map.Entry<String, int[]> entry : targets.entrySet()) {
+            for (int port : entry.getValue()) {
+                PortTarget item = new PortTarget();
+                item.ip = entry.getKey();
+                item.port = port;
+                all.add(item);
+            }
+        }
+        int batchSize = 640;
+        int cursor = 0;
+        while (cursor < all.size() && token == runToken) {
+            Selector selector = null;
+            List<SocketChannel> channels = new ArrayList<SocketChannel>();
+            List<PortTarget> opened = new ArrayList<PortTarget>();
+            boolean overflow = false;
+            try {
+                selector = Selector.open();
+                while (cursor < all.size() && opened.size() < batchSize) {
+                    PortTarget item = all.get(cursor);
+                    SocketChannel channel;
+                    try {
+                        channel = SocketChannel.open();
+                        channel.configureBlocking(false);
+                    } catch (IOException error) {
+                        // 大概率是 fd 触顶，结束本批，下一轮用更小批大小重试这一项
+                        overflow = true;
+                        break;
+                    }
+                    try {
+                        InetAddress address = addrs.get(item.ip);
+                        if (address == null) {
+                            address = InetAddress.getByName(item.ip);
+                            addrs.put(item.ip, address);
+                        }
+                        if (channel.connect(new InetSocketAddress(address, item.port))) {
+                            recordOpen(open, item.ip, item.port);
+                            try { channel.close(); } catch (Exception ignored) { }
+                        } else {
+                            channel.register(selector, SelectionKey.OP_CONNECT, item);
+                            channels.add(channel);
+                            opened.add(item);
+                        }
+                    } catch (Exception error) {
+                        try { channel.close(); } catch (Exception ignored) { }
+                    }
+                    cursor++;
+                }
+                if (opened.isEmpty()) {
+                    if (overflow) {
+                        if (batchSize > 64) batchSize = Math.max(64, batchSize / 2);
+                        else cursor++;
+                    }
+                    continue;
+                }
+                int pending = opened.size();
+                long deadline = System.currentTimeMillis() + timeoutMs;
+                while (pending > 0) {
+                    long wait = deadline - System.currentTimeMillis();
+                    if (wait <= 0) break;
+                    int ready = selector.select(wait);
+                    if (ready <= 0) continue;
+                    java.util.Iterator<SelectionKey> it = selector.selectedKeys().iterator();
+                    while (it.hasNext()) {
+                        SelectionKey key = it.next();
+                        it.remove();
+                        PortTarget item = (PortTarget) key.attachment();
+                        SocketChannel channel = (SocketChannel) key.channel();
+                        boolean connected = false;
+                        try {
+                            connected = channel.finishConnect();
+                        } catch (Exception error) {
+                            connected = false;
+                        }
+                        if (connected) recordOpen(open, item.ip, item.port);
+                        pending--;
+                        key.cancel();
+                        try { channel.close(); } catch (Exception ignored) { }
+                    }
+                }
+            } catch (Exception error) {
+                Log.w(TAG, "probeTargets: " + error);
+            } finally {
+                for (SocketChannel channel : channels) {
+                    try { channel.close(); } catch (Exception ignored) { }
+                }
+                if (selector != null) {
+                    try { selector.close(); } catch (Exception ignored) { }
+                }
+            }
+            if (overflow && batchSize > 64) batchSize = Math.max(64, batchSize / 2);
+        }
+        return open;
     }
 
     private Map<String, String> wsDiscovery(int token) {
@@ -1037,7 +1202,7 @@ public class Bridge {
         MulticastSocket socket = null;
         try {
             socket = new MulticastSocket(3702);
-            socket.setSoTimeout(700);
+            socket.setSoTimeout(200);
             socket.setTimeToLive(4);
 
             InetAddress group = InetAddress.getByName("239.255.255.250");
@@ -1055,16 +1220,25 @@ public class Bridge {
             socket.send(request);
 
             byte[] buffer = new byte[8192];
-            long deadline = System.currentTimeMillis() + 3200L;
+            long start = System.currentTimeMillis();
+            long lastPacket = 0L;
+            long lastSend = start;
+            long deadline = start + DISCOVERY_MAX_MS;
             while (System.currentTimeMillis() < deadline) {
                 if (token != runToken) break;
+                long now = System.currentTimeMillis();
+                if (lastPacket > 0 && now - lastPacket >= DISCOVERY_QUIET_MS) break;
                 DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
                 try {
                     socket.receive(packet);
                 } catch (java.net.SocketTimeoutException timeout) {
-                    socket.send(request);
+                    if (System.currentTimeMillis() - lastSend >= DISCOVERY_RESEND_MS) {
+                        try { socket.send(request); } catch (Exception ignored) { }
+                        lastSend = System.currentTimeMillis();
+                    }
                     continue;
                 }
+                lastPacket = System.currentTimeMillis();
                 String xml = new String(packet.getData(), 0, packet.getLength(), "UTF-8");
                 Matcher address = XADDR.matcher(xml);
                 if (!address.find()) continue;
@@ -1095,8 +1269,29 @@ public class Bridge {
 
     // ============================================================ 指纹发射
 
+    private static boolean looksLikeNvr(String model) {
+        if (model == null) return false;
+        String upper = model.toUpperCase(java.util.Locale.US);
+        if (upper.contains("NVR") || upper.contains("DVR") || upper.contains("录像机")) return true;
+        return upper.startsWith("DS-7") || upper.startsWith("DS-8") || upper.startsWith("DS-9")
+                || upper.startsWith("IDS-7") || upper.startsWith("IDS-8") || upper.startsWith("IDS-9");
+    }
+
     private void emitDetailed(String ip, int[] ports, boolean onvif, String name, SadpDevice sadpInfo) {
-        Fingerprint.Result fp = Fingerprint.probe(ip, ports, onvif, name == null ? "" : name);
+        Fingerprint.Result fp;
+        if (sadpInfo != null) {
+            // 海康 SADP 是海康私有协议，能应答的就是海康摄像机 / NVR，直接用应答信息出结果，
+            // 不再等 HTTP / RTSP 指纹抓取，SADP 发现的设备毫秒级显示
+            fp = new Fingerprint.Result();
+            fp.kind = looksLikeNvr(sadpInfo.model) ? "nvr" : "camera";
+            fp.kindLabel = Fingerprint.label(fp.kind, "hikvision");
+            fp.vendor = "hikvision";
+            fp.camera = true;
+            fp.score = 10;
+            fp.hint("海康 SADP 应答");
+        } else {
+            fp = Fingerprint.probe(ip, ports, onvif, name == null ? "" : name);
+        }
         String model = "";
         String mac = "—";
         String firmware = "—";
@@ -1340,7 +1535,7 @@ public class Bridge {
         MulticastSocket socket = null;
         try {
             socket = new MulticastSocket(37020);
-            socket.setSoTimeout(600);
+            socket.setSoTimeout(200);
             socket.setTimeToLive(4);
             InetAddress group = InetAddress.getByName("239.255.255.250");
             String probe = "<?xml version=\"1.0\" encoding=\"utf-8\"?><Probe><Uuid>"
@@ -1350,16 +1545,25 @@ public class Bridge {
             socket.send(request);
 
             byte[] buffer = new byte[4096];
-            long deadline = System.currentTimeMillis() + 2600L;
+            long start = System.currentTimeMillis();
+            long lastPacket = 0L;
+            long lastSend = start;
+            long deadline = start + DISCOVERY_MAX_MS;
             while (System.currentTimeMillis() < deadline) {
                 if (token != runToken) break;
+                long now = System.currentTimeMillis();
+                if (lastPacket > 0 && now - lastPacket >= DISCOVERY_QUIET_MS) break;
                 DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
                 try {
                     socket.receive(packet);
                 } catch (java.net.SocketTimeoutException timeout) {
-                    socket.send(request);
+                    if (System.currentTimeMillis() - lastSend >= DISCOVERY_RESEND_MS) {
+                        try { socket.send(request); } catch (Exception ignored) { }
+                        lastSend = System.currentTimeMillis();
+                    }
                     continue;
                 }
+                lastPacket = System.currentTimeMillis();
                 String xml = new String(packet.getData(), 0, packet.getLength(), "UTF-8");
                 SadpDevice device = parseSadp(xml);
                 if (device != null && !device.ip.isEmpty()) {

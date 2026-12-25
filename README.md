@@ -15,7 +15,7 @@
 
 - **设备发现**：局域网网段扫描，支持 ONVIF（WS-Discovery）、海康 SADP、品牌指纹三种探测方式
 - **网络工具**：Ping、IP 地址扫描（MAC 采集 + 离线 OUI 厂商库 + 端口融合识别设备类型）、Tracert 路由、录像容量估算、WiFi 信号实时监测
-- **在线更新**：优先从个人更新源（`http://<你的域名>:8088/version.json`）与 GitHub Releases 并行检查、取版本号最高者，下载编译好的 APK 后用清单 `sha256` / `SHA256SUMS.txt` 校验完整性，再拉起系统安装；更新弹窗只显示版本信息与更新日志，不展示任何服务器地址
+- **在线更新**：优先从个人更新源（`http://<你的域名>:8088/anfang-tools/version.json`）与 GitHub Releases 并行检查、取版本号最高者，下载编译好的 APK 后用清单 `sha256` / `SHA256SUMS.txt` 校验完整性，再拉起系统安装；更新弹窗只显示版本信息与更新日志，不展示任何服务器地址
 - **USB 采集**：UVC 采集卡取流预览（基于 UVCCamera），支持自适应 / 满屏、分辨率切换、截屏、录屏（帧级录制，画面里不含按钮和 HUD，落盘到相册 `Movies/安防工具箱`）
 - **密码库**：常用设备默认口令速查
 - **实时预览**：RTSP 子码流拉流
@@ -65,7 +65,7 @@ adb install -r build/anfang-toolbox-<version>.apk
 发布新版本时要做的：
 
 1. 同步改 `AndroidManifest.xml` 的 `versionCode`/`versionName`、`Bridge.java` 的 `version()`、`build-apk.sh` 的 `VERSION`，打 `v<version>` tag 推送，CI 自动构建并发布 GitHub Release（兜底源）；
-2. 把新 APK、`SHA256SUMS.txt` 和 `version.json` 放进 NAS 的 `/vol1/1000/AppUpdate`（SMB 共享 `\\<NAS-IP>\AppUpdate`），覆盖 `version.json` 即可让已装旧版的用户收到更新。
+2. 把新 APK、`SHA256SUMS.txt` 和 `version.json` 放进 NAS 的 `/vol1/1000/AppUpdate/anfang-tools`（SMB 共享 `\\<NAS-IP>\AppUpdate\anfang-tools`），覆盖 `version.json` 即可让已装 1.13.4 及以后版本的用户收到更新；同时在 `/vol1/1000/AppUpdate/version.json` 留一份兼容清单（`apk` 写 `anfang-tools/<文件名>`、`sha_file` 写 `anfang-tools/SHA256SUMS.txt`），供 1.13.3 及以前内置旧地址的版本升级一次，之后新版本会自动使用新地址。
 
 个人更新源部署（飞牛 NAS，一次性）：
 
@@ -78,26 +78,32 @@ docker run -d --name anfang-update --restart unless-stopped \
   docker.m.daocloud.io/library/nginx:alpine
 ```
 
-路由器上做端口映射：**外部 8088（TCP）→ 内网 `<NAS-IP>:8088`**；域名通过 DDNS 指向公网 IPv4 后，任何网络下访问 `http://<你的域名>:8088/version.json` 即可拿到清单（App 默认内置了这个地址，见 `Updater.java` 的 `DEFAULT_PRIMARY`）。`version.json` 为简洁清单格式（`version` / `note` / `apk` / `size` / `sha256`，APK 与 `SHA256SUMS.txt` 写相对文件名、按清单地址解析）：
+路由器上做端口映射：**外部 8088（TCP）→ 内网 `<NAS-IP>:8088`**；域名通过 DDNS 指向公网 IPv4 后，任何网络下访问 `http://<你的域名>:8088/anfang-tools/version.json` 即可拿到清单（App 默认内置了这个地址，见 `Updater.java` 的 `DEFAULT_PRIMARY`）。`version.json` 为简洁清单格式（`version` / `note` / `apk` / `size` / `sha256`，APK 与 `SHA256SUMS.txt` 写相对文件名、按清单地址解析）：
 
 ```json
 {
-  "version": "1.13.3",
-  "tag": "v1.13.3",
-  "published_at": "2026-12-25T22:20:00+08:00",
+  "version": "1.13.4",
+  "tag": "v1.13.4",
+  "published_at": "2026-12-25T22:36:00+08:00",
   "note": "更新说明",
-  "apk": "anfang-toolbox-1.13.3.apk",
-  "size": 1856923,
+  "apk": "anfang-toolbox-1.13.4.apk",
+  "size": 1861019,
   "sha256": "<64 位 sha256>",
   "sha_file": "SHA256SUMS.txt"
 }
 ```
 
-注意：`/vol1/1000/AppUpdate` 目录默认权限 `700`，nginx worker 需要能进入，至少 `chmod o+rx /vol1/1000/AppUpdate /vol1/1000/AppUpdate/.nginx` 并让清单/APK 文件 `o+r`。
+注意：`/vol1/1000/AppUpdate` 及 `anfang-tools` 目录默认权限 `700`，nginx worker 需要能进入，至少 `chmod o+rx /vol1/1000/AppUpdate /vol1/1000/AppUpdate/.nginx /vol1/1000/AppUpdate/anfang-tools` 并让清单/APK 文件 `o+r`。
 
 ## 版本
 
-当前 **v1.13.3**（versionCode 86，minSdk 24，targetSdk 36）：
+当前 **v1.13.4**（versionCode 87，minSdk 24，targetSdk 36）：
+
+- **设备发现只在打开 App 时自动扫描一次**：每次打开 App 首次进入设备发现页自动扫描；之后切到其它页面再回来不再重复扫描，直接显示上次结果，需要重扫时手动点「开始扫描」
+- **扫描提速**：WS-Discovery 与海康 SADP 组播探测并行发送，收到首包后静默 550ms 即提前收尾（最长 1.8s）；组播应答的设备先单独快速测端口并立即显示（SADP 应答的海康设备直接按型号信息出结果，不再等 HTTP/RTSP 指纹）；网段内其余地址改用非阻塞 `SocketChannel + Selector` 一次性并发探测全部端口（每批最多 640 个连接，单批超时 300ms），HTTP/RTSP 指纹超时同步缩短；`logcat` 的 `AnFangBridge` 会输出 `scan discovery / scan ports / scan done` 各阶段耗时
+- **更新源迁移**：个人更新源清单地址改为 `http://<你的域名>:8088/anfang-tools/version.json`，APK、`SHA256SUMS.txt`、`version.json` 统一放进 NAS 的 `/vol1/1000/AppUpdate/anfang-tools`；根目录 `version.json` 保留一份指向 `anfang-tools/` 的兼容清单，内置旧地址的 1.13.3 及更早版本可平滑升级
+
+v1.13.3（versionCode 86）：
 
 - **个人更新源优先 + GitHub 兜底**：并行请求飞牛 NAS 的 `version.json` 与 GitHub `releases/latest`，取版本号最高的一个；版本相同时优先个人源，个人源连不上/缺文件时自动用 GitHub。清单兼容 GitHub Release 资产结构和简洁 `version.json` 两种格式
 - **更新弹窗**：只显示当前版本、最新版本、安装包与更新日志（不展示任何服务器地址）；下载后按清单内联 `sha256` 或 `SHA256SUMS.txt` 校验，不匹配直接丢弃并报错

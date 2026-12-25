@@ -30,7 +30,7 @@ export default function DeviceTable({ devices, scanning, onOpen, filtered = fals
         </p>
         <p className="mt-2 max-w-md text-xs leading-relaxed text-muted-foreground">
           {scanning
-            ? '正在向网段内广播 WS-Discovery 探测包，并对存活主机做 HTTP / RTSP 指纹识别。'
+            ? '正在并行发送 WS-Discovery / SADP 组播探测，并并发扫描端口与指纹识别。'
             : filtered
               ? '本网段响应设备均未通过摄像头指纹校验，可切换到「全部设备」查看它们。'
               : '选择网卡与扫描范围后点击「开始扫描」，可发现支持 ONVIF 及主流私有协议的网络摄像机。'}

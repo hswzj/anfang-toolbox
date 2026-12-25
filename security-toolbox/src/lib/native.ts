@@ -36,7 +36,7 @@ export interface IMacInfo {
 /** GitHub Release 在线更新状态事件 */
 export interface IUpdateInfo {
   action: 'check' | 'download' | 'install';
-  state: 'checking' | 'available' | 'uptodate' | 'downloading' | 'downloaded' | 'installing' | 'error';
+  state: 'checking' | 'available' | 'uptodate' | 'downloading' | 'downloaded' | 'installing' | 'installed' | 'error';
   currentVersion?: string;
   latestVersion?: string;
   tag?: string;

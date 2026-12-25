@@ -1,10 +1,12 @@
 package com.anfang.toolbox;
 
 import android.app.Activity;
+import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
@@ -19,6 +21,7 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.security.MessageDigest;
@@ -47,6 +50,9 @@ public class Updater {
     private static final String GITHUB_LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest";
     /** 默认个人更新源：飞牛 NAS 上的版本清单；清单里的相对路径按清单地址解析 */
     private static final String DEFAULT_PRIMARY = "http://wzj423.wicp.net:8088/version.json";
+    /** PackageInstaller 会话结果广播动作 */
+    public static final String ACTION_INSTALL_RESULT = "com.anfang.toolbox.action.INSTALL_RESULT";
+    private static volatile Callback installCallback;
     private static final String PREFS = "anfang-update";
     private static final String PREF_CUSTOM_SOURCE = "custom_source";
     /** 自动检查节流：10 分钟内不重复请求 */
@@ -148,7 +154,8 @@ public class Updater {
         long last = prefs(context).getLong("last_check_at", 0L);
         if (!force && System.currentTimeMillis() - last < AUTO_CHECK_INTERVAL) {
             String cached = prefs(context).getString("last_check_json", "");
-            if (cached.length() > 0) {
+            // 缓存只在「记录时的当前版本 == 现在运行的版本」时复用，避免刚升级完还弹出旧版本提示
+            if (cached.length() > 0 && cachedCurrentMatches(cached, currentVersion(context))) {
                 callback.onEvent(cached);
                 return;
             }
@@ -231,8 +238,8 @@ public class Updater {
                     String json = withSource(updateJson("check", newer ? "available" : "uptodate", current,
                             best.version, best.tag, best.apkName, best.apkSize, best.published, best.note,
                             0, 0, 0,
-                            newer ? "发现新版本 " + best.version + "（来自 " + best.sourceLabel + "）"
-                                    : "当前已是最新版本 " + current + "（来自 " + best.sourceLabel + "）",
+                            newer ? "发现新版本 " + best.version
+                                    : "当前已是最新版本 " + current,
                             canInstall(context), ""), best.sourceLabel, best.sourceUrl);
                     prefs(context).edit().putString("last_check_json", json).apply();
                     if (token == downloadToken.get()) callback.onEvent(json);
@@ -404,17 +411,81 @@ public class Updater {
                     0, 0, 0, "请先允许「安装未知应用」权限，再回来点击安装", false, path));
             return;
         }
-        try {
-            Uri uri = UpdateFileProvider.uriFor(activity, apk);
-            Intent intent = new Intent(Intent.ACTION_VIEW);
-            intent.setDataAndType(uri, "application/vnd.android.package-archive");
-            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            activity.startActivity(intent);
-            emit(callback, updateJson("install", "installing", currentVersion(context), "", "", "", 0, "", "",
-                    0, 0, 0, "已调起系统安装器", true, path));
-        } catch (Exception error) {
+        final String version = prefs(context).getString("latest_version", "");
+        installCallback = callback;
+        emit(callback, withSource(updateJson("install", "installing", currentVersion(context), version, "", "", 0,
+                "", "", 0, 0, 0, "正在准备安装…", true, path),
+                prefs(context).getString("source_label", ""), prefs(context).getString("source_url", "")));
+
+        // 用 PackageInstaller 会话把 APK 直接写进系统安装会话：
+        // 不再把 content:// 交给各家 ROM 的安装器（vivo 等会把第三方 FileProvider 的 APK 判成「解析软件包出错」）。
+        Thread thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    PackageInstaller installer = context.getPackageManager().getPackageInstaller();
+                    PackageInstaller.SessionParams params =
+                            new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                    params.setAppPackageName(context.getPackageName());
+                    params.setSize(apk.length());
+                    final int sessionId = installer.createSession(params);
+                    PackageInstaller.Session session = installer.openSession(sessionId);
+                    InputStream input = null;
+                    OutputStream output = null;
+                    try {
+                        input = new FileInputStream(apk);
+                        output = session.openWrite("base.apk", 0, apk.length());
+                        byte[] buffer = new byte[16384];
+                        int read;
+                        while ((read = input.read(buffer)) > 0) output.write(buffer, 0, read);
+                        session.fsync(output);
+                    } finally {
+                        closeQuietly(output);
+                        closeQuietly(input);
+                    }
+                    Intent result = new Intent(context, InstallResultReceiver.class);
+                    result.setAction(ACTION_INSTALL_RESULT);
+                    PendingIntent pending = PendingIntent.getBroadcast(context, sessionId, result,
+                            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_MUTABLE);
+                    session.commit(pending.getIntentSender());
+                    session.close();
+                } catch (Exception error) {
+                    Log.w(TAG, "install: " + shortError(error));
+                    emit(callback, updateJson("install", "error", currentVersion(context), version, "", "", 0,
+                            "", "", 0, 0, 0, "无法发起安装：" + shortError(error), canInstall(context), path));
+                }
+            }
+        });
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    /** PackageInstaller 会话回执：由 InstallResultReceiver 转交。 */
+    public static void handleInstallResult(Context context, Intent intent) {
+        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        String message = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE);
+        Log.i(TAG, "install session status=" + status + " " + message);
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (confirm != null) {
+                confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                try {
+                    context.startActivity(confirm);
+                } catch (Exception error) {
+                    Log.w(TAG, "confirm install: " + shortError(error));
+                }
+            }
+            return;
+        }
+        Callback callback = installCallback;
+        if (callback == null) return;
+        if (status == PackageInstaller.STATUS_SUCCESS) {
+            emit(callback, updateJson("install", "installed", currentVersion(context), "", "", "", 0, "", "",
+                    0, 0, 0, "安装完成，应用即将重启到新版本", true, ""));
+        } else {
+            String detail = message == null || message.isEmpty() ? "code " + status : message;
             emit(callback, updateJson("install", "error", currentVersion(context), "", "", "", 0, "", "",
-                    0, 0, 0, "无法调起安装器：" + shortError(error), canInstall(context), path));
+                    0, 0, 0, "安装失败：" + detail, canInstall(context), ""));
         }
     }
 
@@ -583,6 +654,14 @@ public class Updater {
 
     private static int parseInt(String value) {
         try { return Integer.parseInt(value); } catch (Exception ignored) { return 0; }
+    }
+
+    private static boolean cachedCurrentMatches(String cached, String current) {
+        try {
+            return current.equals(new JSONObject(cached).optString("currentVersion"));
+        } catch (Exception error) {
+            return false;
+        }
     }
 
     private static String optString(JSONObject object, String key) {

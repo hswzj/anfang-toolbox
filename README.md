@@ -15,7 +15,7 @@
 
 - **设备发现**：局域网网段扫描，支持 ONVIF（WS-Discovery）、海康 SADP、品牌指纹三种探测方式
 - **网络工具**：Ping、IP 地址扫描（MAC 采集 + 离线 OUI 厂商库 + 端口融合识别设备类型）、Tracert 路由、录像容量估算、WiFi 信号实时监测
-- **在线更新**：优先从个人更新源（飞牛 NAS，`http://wzj423.wicp.net:8088/version.json`）与 GitHub Releases 并行检查、取版本号最高者，下载编译好的 APK 后用清单 `sha256` / `SHA256SUMS.txt` 校验完整性，再拉起系统安装
+- **在线更新**：优先从个人更新源（`http://<你的域名>:8088/version.json`）与 GitHub Releases 并行检查、取版本号最高者，下载编译好的 APK 后用清单 `sha256` / `SHA256SUMS.txt` 校验完整性，再拉起系统安装；更新弹窗只显示版本信息与更新日志，不展示任何服务器地址
 - **USB 采集**：UVC 采集卡取流预览（基于 UVCCamera），支持自适应 / 满屏、分辨率切换、截屏、录屏（帧级录制，画面里不含按钮和 HUD，落盘到相册 `Movies/安防工具箱`）
 - **密码库**：常用设备默认口令速查
 - **实时预览**：RTSP 子码流拉流
@@ -65,7 +65,7 @@ adb install -r build/anfang-toolbox-<version>.apk
 发布新版本时要做的：
 
 1. 同步改 `AndroidManifest.xml` 的 `versionCode`/`versionName`、`Bridge.java` 的 `version()`、`build-apk.sh` 的 `VERSION`，打 `v<version>` tag 推送，CI 自动构建并发布 GitHub Release（兜底源）；
-2. 把新 APK、`SHA256SUMS.txt` 和 `version.json` 放进 NAS 的 `/vol1/1000/AppUpdate`（SMB：`\\192.168.1.250\AppUpdate`），覆盖 `version.json` 即可让已装旧版的用户收到更新。
+2. 把新 APK、`SHA256SUMS.txt` 和 `version.json` 放进 NAS 的 `/vol1/1000/AppUpdate`（SMB 共享 `\\<NAS-IP>\AppUpdate`），覆盖 `version.json` 即可让已装旧版的用户收到更新。
 
 个人更新源部署（飞牛 NAS，一次性）：
 
@@ -78,15 +78,15 @@ docker run -d --name anfang-update --restart unless-stopped \
   docker.m.daocloud.io/library/nginx:alpine
 ```
 
-路由器上做端口映射：**外部 8088（TCP）→ 内网 192.168.1.250:8088**；域名 `wzj423.wicp.net` 已通过 DDNS 指向公网 IPv4，任何网络下访问 `http://wzj423.wicp.net:8088/version.json` 即可拿到清单。`version.json` 为简洁清单格式（`version` / `note` / `apk` / `size` / `sha256`，APK 与 `SHA256SUMS.txt` 写相对文件名、按清单地址解析）：
+路由器上做端口映射：**外部 8088（TCP）→ 内网 `<NAS-IP>:8088`**；域名通过 DDNS 指向公网 IPv4 后，任何网络下访问 `http://<你的域名>:8088/version.json` 即可拿到清单（App 默认内置了这个地址，见 `Updater.java` 的 `DEFAULT_PRIMARY`）。`version.json` 为简洁清单格式（`version` / `note` / `apk` / `size` / `sha256`，APK 与 `SHA256SUMS.txt` 写相对文件名、按清单地址解析）：
 
 ```json
 {
-  "version": "1.13.0",
-  "tag": "v1.13.0",
-  "published_at": "2026-12-25T22:00:00+08:00",
+  "version": "1.13.3",
+  "tag": "v1.13.3",
+  "published_at": "2026-12-25T22:20:00+08:00",
   "note": "更新说明",
-  "apk": "anfang-toolbox-1.13.0.apk",
+  "apk": "anfang-toolbox-1.13.3.apk",
   "size": 1856923,
   "sha256": "<64 位 sha256>",
   "sha_file": "SHA256SUMS.txt"
@@ -97,11 +97,16 @@ docker run -d --name anfang-update --restart unless-stopped \
 
 ## 版本
 
-当前 **v1.13.0**（versionCode 83，minSdk 24，targetSdk 36）：
+当前 **v1.13.3**（versionCode 86，minSdk 24，targetSdk 36）：
 
 - **个人更新源优先 + GitHub 兜底**：并行请求飞牛 NAS 的 `version.json` 与 GitHub `releases/latest`，取版本号最高的一个；版本相同时优先个人源，个人源连不上/缺文件时自动用 GitHub。清单兼容 GitHub Release 资产结构和简洁 `version.json` 两种格式
-- **更新弹窗**：显示当前版本、最新版本、更新源、安装包；新增「切换更新源」可手动填写其它 `version.json` 地址（留空恢复默认），保存后立即重新检查
-- **校验**：下载完成按清单内联 `sha256` 或 `SHA256SUMS.txt` 校验，不匹配直接丢弃并报错
+- **更新弹窗**：只显示当前版本、最新版本、安装包与更新日志（不展示任何服务器地址）；下载后按清单内联 `sha256` 或 `SHA256SUMS.txt` 校验，不匹配直接丢弃并报错
+- **应用内安装修复**：改用 `PackageInstaller` 会话直接把 APK 字节流写入系统安装会话，不再把 `content://` 交给各家 ROM 的安装器（修复 vivo 等机型点击安装提示「解析软件包时出现问题」）；顺带修复 `UpdateFileProvider` 的 URI 双斜杠归一化问题
+- **缓存修正**：10 分钟检查缓存只在「缓存记录的当前版本 == 正在运行的版本」时复用，升级后不再弹出旧的版本提示
+
+v1.13.2（versionCode 85，内部测试版）/ v1.13.1（versionCode 84）/ v1.13.0（versionCode 83）：
+
+- 引入个人更新源与 GitHub 双源并行检查、更新弹窗改版（隐藏更新源、只留更新日志）、修复弹窗在窄屏上宽度溢出
 
 v1.12.1（versionCode 81）：
 

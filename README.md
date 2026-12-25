@@ -65,7 +65,7 @@ adb install -r build/anfang-toolbox-<version>.apk
 发布新版本时要做的：
 
 1. 同步改 `AndroidManifest.xml` 的 `versionCode`/`versionName`、`Bridge.java` 的 `version()`、`build-apk.sh` 的 `VERSION`，打 `v<version>` tag 推送，CI 自动构建并发布 GitHub Release（兜底源）；
-2. 把新 APK、`SHA256SUMS.txt` 和 `version.json` 放进 NAS 的 `/vol1/1000/AppUpdate/anfang-tools`（SMB 共享 `\\<NAS-IP>\AppUpdate\anfang-tools`），覆盖 `version.json` 即可让已装 1.13.4 及以后版本的用户收到更新；同时在 `/vol1/1000/AppUpdate/version.json` 留一份兼容清单（`apk` 写 `anfang-tools/<文件名>`、`sha_file` 写 `anfang-tools/SHA256SUMS.txt`），供 1.13.3 及以前内置旧地址的版本升级一次，之后新版本会自动使用新地址。
+2. 把新 APK、`SHA256SUMS.txt` 和 `version.json` 放进 NAS 的 `/vol1/1000/AppUpdate/anfang-tools`（SMB 共享 `\\<NAS-IP>\AppUpdate\anfang-tools`），覆盖 `version.json` 即可让已装 1.13.4 及以后版本的用户收到更新；兼容清单（`apk` 写 `anfang-tools/<文件名>`、`sha_file` 写 `anfang-tools/SHA256SUMS.txt`）同时保存两份：`anfang-tools/version-compat.json` 作为母版留档，再复制到 `/vol1/1000/AppUpdate/version.json`，供 1.13.3 及以前内置旧地址的版本升级一次，之后新版本会自动使用新地址。注意兼容清单不能覆盖 `anfang-tools/version.json`（否则相对路径会解析成 `anfang-tools/anfang-tools/...`）。
 
 个人更新源部署（飞牛 NAS，一次性）：
 

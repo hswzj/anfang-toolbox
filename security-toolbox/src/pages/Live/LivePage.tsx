@@ -303,7 +303,7 @@ export default function LivePage() {
             nativePreviewStop();
             startedRef.current = '';
             setGate('login');
-            setAuthError('认证失败，请检查用户名与密码');
+            setAuthError('设备拒绝认证：请确认密码；若已多次尝试，摄像头可能已临时锁定（约 30 分钟，断电重启可立即解除）');
             setPreview({ state: 'connecting', message: '', width: 0, height: 0 });
           }
         }

@@ -933,7 +933,7 @@ public class Onvif {
                         + "或直接改设备 Web 后台。应用会对海康设备自动改用 ISAPI 下发");
             }
             if (code == 401 || code == 400 && reason.contains("auth")) {
-                throw new OnvifException("认证失败，请检查用户名与密码");
+                throw new OnvifException("设备拒绝认证：密码可能不对，或连续失败过多已被临时锁定（约 30 分钟，断电重启可立即解除）");
             }
             throw new OnvifException(reason);
         }

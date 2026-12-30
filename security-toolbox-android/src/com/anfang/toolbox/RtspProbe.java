@@ -57,6 +57,8 @@ public class RtspProbe {
 
         final CountDownLatch latch = new CountDownLatch(candidates.size());
         final AtomicBoolean found = new AtomicBoolean(false);
+        // 任意一条路径明确 401 就停止继续探测：多条路径同时试错会被摄像头判定为暴力破解并锁定来源 IP
+        final AtomicBoolean authRejected = new AtomicBoolean(false);
         final AtomicReference<String> good = new AtomicReference<String>();
         final AtomicReference<String> authOnly = new AtomicReference<String>();
         final List<String> tried = java.util.Collections.synchronizedList(new ArrayList<String>());
@@ -69,17 +71,18 @@ public class RtspProbe {
                 @Override
                 public void run() {
                     try {
-                        if (found.get()) return;
+                        if (found.get() || authRejected.get()) return;
                         guard.acquire();
                         try {
-                            if (found.get()) return;
+                            if (found.get() || authRejected.get()) return;
                             int code = describe(url, user, pass);
                             tried.add(pathOf(url) + " → " + code);
                             if (code == 200) {
                                 good.compareAndSet(null, url);
                                 found.set(true);
-                            } else if (code == 401 && authOnly.get() == null) {
-                                authOnly.compareAndSet(null, url);
+                            } else if (code == 401) {
+                                authRejected.set(true);
+                                if (authOnly.get() == null) authOnly.compareAndSet(null, url);
                             }
                         } finally {
                             guard.release();
@@ -113,7 +116,7 @@ public class RtspProbe {
         if (auth != null) {
             result.url = auth;
             result.needsAuth = true;
-            result.message = "路径 " + pathOf(auth) + " 存在，但账号被拒绝，请检查密码";
+            result.message = "路径 " + pathOf(auth) + " 存在，但设备拒绝认证：密码可能不对，或连续失败过多已被临时锁定（约 30 分钟，断电重启可立即解除）";
             return result;
         }
         result.message = "所有候选路径都不可用，设备可能关闭了 RTSP 或使用私有端口";

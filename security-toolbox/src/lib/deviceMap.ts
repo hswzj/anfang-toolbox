@@ -10,7 +10,7 @@ export function guessBrand(name: string): BrandKey {
   if (value.includes('uniview') || value.includes('unv') || value.includes('宇视')) return 'uniview';
   if (value.includes('天视通') || value.includes('tvt') || value.includes('topsee')) return 'tvt';
   if (value.includes('水星') || value.includes('mercury')) return 'mercury';
-  if (value.includes('tp-link') || value.includes('tplink') || value.includes('vigi')) return 'tplink';
+  if (value.includes('tp-link') || value.includes('tplink') || value.includes('vigi') || value.includes('tp-ipc')) return 'tplink';
   if (value.includes('tiandy') || value.includes('天地')) return 'tiandy';
   if (value.includes('xiong') || value.includes('雄迈') || value.includes('netsurveillance')) return 'xiongmai';
   // 型号前缀兜底识别（WS-Discovery 只带回硬件名/型号时使用）

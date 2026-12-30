@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { KeyRound, Network, ShieldCheck } from 'lucide-react';
 import { toast } from 'sonner';
 import { MOCK_SCAN_POOL, type ICamera } from '@/data/devices';
 import { loadDevices, saveDevices } from '@/lib/persist';
@@ -8,6 +9,7 @@ import { rangePrefix } from '@/lib/net';
 import { hasNative, nativeScan, nativeStop, nativeSubnetPrefix, parseRawDevice, subscribeNative } from '@/lib/native';
 import ScanPanel from '@/pages/Discover/sections/ScanPanel';
 import DeviceTable from '@/pages/Discover/sections/DeviceTable';
+import BatchDialog, { type BatchMode } from '@/pages/Discover/sections/BatchDialog';
 
 const TICK = 620;
 // 每次打开 App 只在首次进入设备发现页时自动扫描一次；切到其它页再回来不再重复扫描（仍需手动扫描时点按钮）。
@@ -29,6 +31,9 @@ export default function DiscoverPage() {
   });
   const [protocols, setProtocols] = useState<string[]>(['onvif', 'sadp', 'fingerprint']);
   const [onlyCamera, setOnlyCamera] = useState(true);
+  // 多选：按设备 id 记录，用于批量激活 / 改 IP / 改密码
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [batchMode, setBatchMode] = useState<BatchMode | null>(null);
   const timerRef = useRef<number | null>(null);
   const native = hasNative();
 
@@ -98,6 +103,7 @@ export default function DiscoverPage() {
     }
 
     stopTimer();
+    setSelected(new Set());
     setStatus('scanning');
     setProgress(0);
     setDevices([]);
@@ -158,6 +164,21 @@ export default function DiscoverPage() {
   const otherCount = devices.length - cameraDevices.length;
   const visibleDevices = onlyCamera ? cameraDevices : devices;
   const warningCount = cameraDevices.filter((item) => item.status === 'warning').length;
+  const selectableDevices = visibleDevices.filter((item) => item.camera !== false);
+  const selectedDevices = devices.filter((item) => selected.has(item.id));
+
+  const toggleSelect = (id: string) => {
+    setSelected((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const selectAllVisible = () => {
+    setSelected(new Set(selectableDevices.map((item) => item.id)));
+  };
 
   return (
     <div className="flex min-h-full flex-col">
@@ -210,6 +231,60 @@ export default function DiscoverPage() {
           </div>
         </div>
 
+        <div className="mb-2 flex flex-wrap items-center gap-2 rounded-sm border border-border bg-card/40 px-2.5 py-2">
+          <span className="font-mono text-[11px] text-muted-foreground">
+            {selectedDevices.length > 0
+              ? `已选 ${selectedDevices.length} 台`
+              : '勾选设备可批量激活 / 改 IP / 改密码'}
+          </span>
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            {selectedDevices.length === 0 ? (
+              <button
+                type="button"
+                onClick={selectAllVisible}
+                disabled={selectableDevices.length === 0}
+                className="rounded-sm border border-border px-2 py-1 font-mono text-[10px] text-muted-foreground active:bg-accent disabled:opacity-40"
+              >
+                全选（{selectableDevices.length}）
+              </button>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setBatchMode('activate')}
+                  className="flex items-center gap-1 rounded-sm border border-primary/50 bg-primary/10 px-2 py-1 font-mono text-[10px] text-primary active:opacity-80"
+                >
+                  <ShieldCheck className="size-3" />
+                  批量激活
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBatchMode('ip')}
+                  className="flex items-center gap-1 rounded-sm border border-primary/50 bg-primary/10 px-2 py-1 font-mono text-[10px] text-primary active:opacity-80"
+                >
+                  <Network className="size-3" />
+                  批量改 IP
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setBatchMode('password')}
+                  className="flex items-center gap-1 rounded-sm border border-primary/50 bg-primary/10 px-2 py-1 font-mono text-[10px] text-primary active:opacity-80"
+                >
+                  <KeyRound className="size-3" />
+                  批量改密码
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelected(new Set())}
+                  className="rounded-sm border border-border px-2 py-1 font-mono text-[10px] text-muted-foreground active:bg-accent"
+                >
+                  取消
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+
         {onlyCamera && otherCount > 0 && (
           <button
             type="button"
@@ -226,9 +301,15 @@ export default function DiscoverPage() {
             scanning={status === 'scanning'}
             onOpen={openDevice}
             filtered={onlyCamera && otherCount > 0}
+            selected={selected}
+            onToggleSelect={toggleSelect}
           />
         </div>
       </div>
+
+      {batchMode && selectedDevices.length > 0 && (
+        <BatchDialog mode={batchMode} devices={selectedDevices} onClose={() => setBatchMode(null)} />
+      )}
     </div>
   );
 }

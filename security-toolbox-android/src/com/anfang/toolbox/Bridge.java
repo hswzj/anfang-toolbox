@@ -90,7 +90,7 @@ public class Bridge {
 
     @JavascriptInterface
     public String version() {
-        return "1.13.8";
+        return "1.13.9";
     }
 
     // ------------------------------------------------------------ 在线更新（个人源优先 + GitHub 兜底）
@@ -919,6 +919,158 @@ public class Bridge {
         String json = "{\"ip\":" + quote(ip == null ? "" : ip) + ",\"action\":" + quote(action) + ",\"ok\":" + ok + ",\"message\":" + quote(message)
                 + ",\"data\":" + (data == null ? "null" : data) + "}";
         call("window.__native&&window.__native.onOnvif(" + quote(json) + ");");
+    }
+
+    // ---------------------------------------------------------------- 批量操作（海康 ISAPI）
+
+    /**
+     * 批量操作：op = activate / ip / password。
+     * devicesJson: [{"ip":"...","brand":"hikvision"}]；paramsJson 为扁平 JSON。
+     * 逐台串行执行（避免并发试密码把摄像头锁 IP），每台进度通过 onBatch 回推。
+     */
+    @JavascriptInterface
+    public void batchOp(final String op, final String devicesJson, final String paramsJson) {
+        Thread thread = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                runBatch(op, devicesJson, paramsJson);
+            }
+        });
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void runBatch(String op, String devicesJson, String paramsJson) {
+        final String action = op == null ? "" : op;
+        String password = jsonField(paramsJson, "password");
+        String newPass = jsonField(paramsJson, "newPass");
+        String oldPass = jsonField(paramsJson, "oldPass");
+        String user = jsonField(paramsJson, "user");
+        if (user == null || user.length() == 0) user = "admin";
+        String startIp = jsonField(paramsJson, "startIp");
+        String mask = jsonField(paramsJson, "mask");
+        String gateway = jsonField(paramsJson, "gateway");
+        List<String> others = jsonStrings(jsonArrayField(paramsJson, "others"));
+        StringBuilder othersBuilder = new StringBuilder("[");
+        for (int i = 0; i < others.size(); i++) {
+            if (i > 0) othersBuilder.append(',');
+            othersBuilder.append(quote(others.get(i)));
+        }
+        String othersJson = othersBuilder.append(']').toString();
+
+        List<String> blocks = new ArrayList<String>();
+        if (devicesJson != null) {
+            Matcher matcher = Pattern.compile("\\{[^{}]*\\}").matcher(devicesJson);
+            while (matcher.find()) blocks.add(matcher.group());
+        }
+        int total = blocks.size();
+        int done = 0;
+        int okCount = 0;
+        int hikIndex = 0;
+        for (String device : blocks) {
+            String ip = jsonField(device, "ip");
+            String brand = jsonField(device, "brand");
+            emitBatch(action, ip, "running", "", done, total);
+            String message = "";
+            boolean ok = false;
+            boolean hik = "hikvision".equalsIgnoreCase(brand) || "hik".equalsIgnoreCase(brand);
+            if (!hik) {
+                message = "仅支持海康（ISAPI）设备，已跳过";
+            } else if ("activate".equals(action)) {
+                try {
+                    message = HikActivate.activate(ip, password);
+                    rememberAuth(ip, password);
+                    ok = true;
+                } catch (Exception error) {
+                    message = readable(error);
+                }
+            } else if ("password".equals(action)) {
+                List<String> candidates = passCandidates(ip, oldPass, othersJson);
+                String last = "用户名或密码错误（ISAPI）";
+                for (String candidate : candidates) {
+                    Isapi client = new Isapi(ip, user, candidate);
+                    try {
+                        String payload = "{\"user\":" + quote(user) + ",\"password\":" + quote(newPass) + "}";
+                        message = client.setPassword(payload);
+                        rememberAuth(ip, newPass);
+                        ok = true;
+                        break;
+                    } catch (Exception error) {
+                        last = readable(error);
+                        if (!isAuthError(last)) break;
+                    }
+                }
+                if (!ok) message = last;
+            } else if ("ip".equals(action)) {
+                String target = nextIp(startIp, hikIndex);
+                hikIndex++;
+                if (target == null) {
+                    message = "起始 IP 无效或顺延超出 254";
+                } else {
+                    List<String> candidates = passCandidates(ip, oldPass, othersJson);
+                    String last = "用户名或密码错误（ISAPI）";
+                    for (String candidate : candidates) {
+                        Isapi client = new Isapi(ip, user, candidate);
+                        try {
+                            String payload = "{\"ip\":" + quote(target) + ",\"mask\":" + quote(mask)
+                                    + ",\"gateway\":" + quote(gateway) + "}";
+                            message = client.setNetwork(payload);
+                            rememberAuth(target, candidate);
+                            ok = true;
+                            break;
+                        } catch (Exception error) {
+                            last = readable(error);
+                            if (!isAuthError(last)) break;
+                        }
+                    }
+                    if (!ok) message = last;
+                }
+            } else {
+                message = "不支持的批量操作: " + action;
+            }
+            done++;
+            if (ok) okCount++;
+            emitBatch(action, ip, ok ? "ok" : "fail", message, done, total);
+        }
+        emitBatch(action, "", "done", "完成：" + okCount + " 台成功，" + (total - okCount) + " 台失败", done, total);
+    }
+
+    private static String jsonArrayField(String json, String key) {
+        if (json == null) return "";
+        Matcher matcher = Pattern.compile("\"" + Pattern.quote(key) + "\"\\s*:\\s*\\[(.*?)\\]", Pattern.DOTALL).matcher(json);
+        return matcher.find() ? matcher.group(1) : "";
+    }
+
+    private static List<String> jsonStrings(String arrayBody) {
+        List<String> list = new ArrayList<String>();
+        if (arrayBody == null) return list;
+        Matcher matcher = Pattern.compile("\"((?:[^\"\\\\]|\\\\.)*)\"").matcher(arrayBody);
+        while (matcher.find()) {
+            list.add(matcher.group(1).replace("\\\"", "\"").replace("\\\\", "\\"));
+        }
+        return list;
+    }
+
+    private static String nextIp(String startIp, int offset) {
+        if (startIp == null) return null;
+        String[] parts = startIp.trim().split("\\.");
+        if (parts.length != 4) return null;
+        int[] nums = new int[4];
+        try {
+            for (int i = 0; i < 4; i++) nums[i] = Integer.parseInt(parts[i]);
+        } catch (Exception error) {
+            return null;
+        }
+        for (int n : nums) if (n < 0 || n > 255) return null;
+        int last = nums[3] + offset;
+        if (last > 254) return null;
+        return nums[0] + "." + nums[1] + "." + nums[2] + "." + last;
+    }
+
+    private void emitBatch(String action, String ip, String state, String message, int done, int total) {
+        String json = "{\"action\":" + quote(action) + ",\"ip\":" + quote(ip) + ",\"state\":" + quote(state)
+                + ",\"message\":" + quote(message) + ",\"done\":" + done + ",\"total\":" + total + "}";
+        call("try{window.__native&&window.__native.onBatch(" + quote(json) + ")}catch(e){}");
     }
 
     // ---------------------------------------------------------------- 扫描

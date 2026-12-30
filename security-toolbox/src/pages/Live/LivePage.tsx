@@ -865,7 +865,7 @@ export default function LivePage() {
                       }}
                       className="max-w-full rounded-sm border border-primary/40 bg-primary/10 px-2 py-1 text-left font-mono text-[10px] text-primary active:opacity-80"
                     >
-                      <span className="break-all">{item.label || item.pass || '空密码'}</span>
+                      <span className="break-all">{item.pass || '空密码'}</span>
                     </button>
                   ))}
                 </div>

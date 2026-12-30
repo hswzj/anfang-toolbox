@@ -1,4 +1,4 @@
-// EXPORTS: IRawDevice, IMacInfo, IIsapiData, IIsapiEvent, nativeIsapiAuth, nativeIsapiInfo, nativeIsapiSet, IOnvifInfo, IOnvifEvent, IPreviewState, IProbeResult, IUsbDevice, IUpdateInfo, hasNative, subscribeNative, nativeScan, nativeIpScan, nativePing, nativeTracert, nativeStop, nativeOpenUrl, nativeOnvifConnect, nativeOnvifRefresh, nativeOnvifSet, nativePreviewStart, nativePreviewMove, nativePreviewStop, nativePtz, nativePtzStop, nativeUsbList, nativeUvcOpen, nativeWifiInfo, nativeWifiScan, nativeWifiScanList, nativeRtspProbe, nativeCheckUpdate, nativeDownloadUpdate, nativeInstallUpdate, nativeSetUpdateSource, nativeGetUpdateSource
+// EXPORTS: IRawDevice, IMacInfo, IIsapiData, IIsapiEvent, IBatchEvent, nativeBatch, nativeIsapiAuth, nativeIsapiInfo, nativeIsapiSet, IOnvifInfo, IOnvifEvent, IPreviewState, IProbeResult, IUsbDevice, IUpdateInfo, hasNative, subscribeNative, nativeScan, nativeIpScan, nativePing, nativeTracert, nativeStop, nativeOpenUrl, nativeOnvifConnect, nativeOnvifRefresh, nativeOnvifSet, nativePreviewStart, nativePreviewMove, nativePreviewStop, nativePtz, nativePtzStop, nativeUsbList, nativeUvcOpen, nativeWifiInfo, nativeWifiScan, nativeWifiScanList, nativeRtspProbe, nativeCheckUpdate, nativeDownloadUpdate, nativeInstallUpdate, nativeSetUpdateSource, nativeGetUpdateSource
 
 import { ipPrefix, isValidIPv4 } from '@/lib/net';
 
@@ -144,6 +144,15 @@ export interface IIsapiEvent {
   pass?: string;
 }
 
+export interface IBatchEvent {
+  action: string;
+  ip: string;
+  state: 'running' | 'ok' | 'fail' | 'done';
+  message: string;
+  done: number;
+  total: number;
+}
+
 export interface IProbeResult {
   ok: boolean;
   ip: string;
@@ -174,6 +183,7 @@ export type NativeKind =
   | 'previewlog'
   | 'previewclose'
   | 'isapi'
+  | 'batch'
   | 'probe';
 export type NativeTone = 'plain' | 'ok' | 'warn' | 'err' | 'dim';
 
@@ -195,6 +205,7 @@ interface NativePayload {
   preview?: IPreviewState;
   previewLog?: string;
   isapi?: IIsapiEvent;
+  batch?: IBatchEvent;
   probe?: IProbeResult;
 }
 
@@ -238,6 +249,7 @@ declare global {
       installUpdate?: () => void;
       setUpdateSource?: (url: string) => void;
       getUpdateSource?: () => string;
+      batchOp?: (op: string, devices: string, params: string) => void;
     };
     __native?: {
       onDevice: (task: string, json: string) => void;
@@ -252,6 +264,7 @@ declare global {
       onPreviewLog: (json: string) => void;
       onPreviewClose: () => void;
       onIsapi: (json: string) => void;
+      onBatch: (json: string) => void;
       onProbe: (json: string) => void;
     };
   }
@@ -345,6 +358,20 @@ function install() {
         emit({ kind: 'isapi', task: 'isapi', text: parsed.message, tone: parsed.ok ? 'ok' : 'err', isapi: parsed });
       } catch {
         emit({ kind: 'isapi', task: 'isapi', text: 'ISAPI 返回数据解析失败', tone: 'err' });
+      }
+    },
+    onBatch: (json) => {
+      try {
+        const parsed = JSON.parse(json) as IBatchEvent;
+        emit({
+          kind: 'batch',
+          task: 'batch',
+          text: parsed.message,
+          tone: parsed.state === 'fail' ? 'err' : parsed.state === 'ok' ? 'ok' : 'dim',
+          batch: parsed,
+        });
+      } catch {
+        // 忽略解析失败
       }
     },
     onProbe: (json) => {
@@ -451,6 +478,15 @@ export function nativeIsapiAuth(ip: string, pass: string) {
 
 export function nativeIsapiInfo(ip: string, user: string, pass: string, others: string[] = []) {
   window.AndroidBridge?.isapiInfo(ip, user, pass, JSON.stringify(others));
+}
+
+/** 批量操作：op = activate（批量激活）/ ip（批量改 IP）/ password（批量改密码）。 */
+export function nativeBatch(
+  op: string,
+  devices: { ip: string; brand: string }[],
+  params: Record<string, unknown>,
+) {
+  window.AndroidBridge?.batchOp?.(op, JSON.stringify(devices), JSON.stringify(params));
 }
 
 export function nativeIsapiSet(

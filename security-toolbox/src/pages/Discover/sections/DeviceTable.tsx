@@ -1,4 +1,5 @@
 import { ChevronRight, Radar } from 'lucide-react';
+import { Checkbox } from '@/components/ui/checkbox';
 import {
   Table,
   TableBody,
@@ -16,9 +17,18 @@ interface DeviceTableProps {
   scanning: boolean;
   onOpen: (device: ICamera) => void;
   filtered?: boolean;
+  selected: Set<string>;
+  onToggleSelect: (id: string) => void;
 }
 
-export default function DeviceTable({ devices, scanning, onOpen, filtered = false }: DeviceTableProps) {
+export default function DeviceTable({
+  devices,
+  scanning,
+  onOpen,
+  filtered = false,
+  selected,
+  onToggleSelect,
+}: DeviceTableProps) {
   if (devices.length === 0) {
     return (
       <div className="flex min-h-[300px] flex-col items-center justify-center px-6 py-14 text-center">
@@ -49,37 +59,51 @@ export default function DeviceTable({ devices, scanning, onOpen, filtered = fals
       <div className="divide-y divide-border md:hidden">
         {devices.map((device) => {
           const brand = BRAND_META[device.brand];
+          const checked = selected.has(device.id);
           return (
-            <div key={device.id} className="flex w-full items-center gap-2 px-4 py-3 active:bg-accent/50">
+            <div
+              key={device.id}
+              className={cn(
+                'flex w-full items-center gap-2 px-4 py-3 active:bg-accent/50',
+                checked && 'bg-primary/[0.06]',
+              )}
+            >
+              <Checkbox
+                checked={checked}
+                disabled={device.camera === false}
+                onCheckedChange={() => onToggleSelect(device.id)}
+                className="size-4 shrink-0"
+                aria-label={`选择 ${device.ip}`}
+              />
               <button
                 type="button"
                 onClick={() => onOpen(device)}
                 className="flex min-w-0 flex-1 items-center gap-3 text-left"
               >
-              <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-2">
-                  <StatusDot status={device.status} showLabel={false} />
-                  <span className="font-mono text-sm text-foreground">{device.ip}</span>
-                  {device.camera === false ? (
-                    <span className="ml-auto shrink-0 rounded-sm border border-warning/40 bg-warning/10 px-1.5 py-0.5 font-mono text-[10px] text-warning">
-                      {device.kindLabel ?? '非摄像头'}
-                    </span>
-                  ) : (
-                    <span className="ml-auto flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
-                      <span className={cn('size-1.5 rounded-full', brand.dot)} />
-                      {brand.short}
-                    </span>
-                  )}
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-center gap-2">
+                    <StatusDot status={device.status} showLabel={false} />
+                    <span className="font-mono text-sm text-foreground">{device.ip}</span>
+                    {device.camera === false ? (
+                      <span className="ml-auto shrink-0 rounded-sm border border-warning/40 bg-warning/10 px-1.5 py-0.5 font-mono text-[10px] text-warning">
+                        {device.kindLabel ?? '非摄像头'}
+                      </span>
+                    ) : (
+                      <span className="ml-auto flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+                        <span className={cn('size-1.5 rounded-full', brand.dot)} />
+                        {brand.short}
+                      </span>
+                    )}
+                  </div>
+                  <div className="mt-1 truncate text-[12px] text-foreground/80">{device.model}</div>
+                  <div className="mt-1 flex min-w-0 items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+                    <span className="shrink-0">{device.protocol}</span>
+                    <span className="shrink-0 text-border">/</span>
+                    <span className="shrink-0">{device.real ? '待测' : `${device.latency} ms`}</span>
+                    <span className="shrink-0 text-border">/</span>
+                    <span className="min-w-0 truncate">{device.note}</span>
+                  </div>
                 </div>
-                <div className="mt-1 truncate text-[12px] text-foreground/80">{device.model}</div>
-                <div className="mt-1 flex min-w-0 items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
-                  <span className="shrink-0">{device.protocol}</span>
-                  <span className="shrink-0 text-border">/</span>
-                  <span className="shrink-0">{device.real ? '待测' : `${device.latency} ms`}</span>
-                  <span className="shrink-0 text-border">/</span>
-                  <span className="min-w-0 truncate">{device.note}</span>
-                </div>
-              </div>
               </button>
               <ChevronRight className="size-4 shrink-0 text-muted-foreground" />
             </div>
@@ -91,6 +115,7 @@ export default function DeviceTable({ devices, scanning, onOpen, filtered = fals
         <Table className="min-w-[900px]">
           <TableHeader>
             <TableRow className="hover:bg-transparent">
+              <TableHead className="w-[36px]" />
               <TableHead className="w-[92px] whitespace-nowrap">状态</TableHead>
               <TableHead className="whitespace-nowrap">IP 地址</TableHead>
               <TableHead className="whitespace-nowrap">MAC 地址</TableHead>
@@ -104,12 +129,25 @@ export default function DeviceTable({ devices, scanning, onOpen, filtered = fals
           <TableBody>
             {devices.map((device) => {
               const brand = BRAND_META[device.brand];
+              const checked = selected.has(device.id);
               return (
                 <TableRow
                   key={device.id}
                   onClick={() => onOpen(device)}
-                  className="cursor-pointer border-border/70 hover:bg-accent/50"
+                  className={cn(
+                    'cursor-pointer border-border/70 hover:bg-accent/50',
+                    checked && 'bg-primary/[0.06]',
+                  )}
                 >
+                  <TableCell onClick={(event) => event.stopPropagation()}>
+                    <Checkbox
+                      checked={checked}
+                      disabled={device.camera === false}
+                      onCheckedChange={() => onToggleSelect(device.id)}
+                      className="size-4"
+                      aria-label={`选择 ${device.ip}`}
+                    />
+                  </TableCell>
                   <TableCell>
                     <StatusDot status={device.status} />
                   </TableCell>

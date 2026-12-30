@@ -47,6 +47,7 @@ public class Isapi {
     public static final String P_REBOOT = "/ISAPI/System/reboot";
     public static final String P_RESET = "/ISAPI/System/factoryReset";
     public static final String P_USERS = "/ISAPI/Security/users";
+    public static final String P_NETWORK = "/ISAPI/System/Network/interfaces/1";
 
     /** 判断设备是否支持 ISAPI 且账号可用（设备管理员）。 */
     public boolean available() {
@@ -366,22 +367,29 @@ public class Isapi {
         } catch (IsapiException error) {
             current = null;
         }
-
-        String body;
+        String id = "1";
+        String level = "Administrator";
+        String inherent = "true";
         if (current != null && current.contains("<User")) {
-            if (current.matches("(?s).*<password>.*?</password>.*")) {
-                body = current.replaceAll("(?s)<password>.*?</password>",
-                        "<password>" + escapeXml(next) + "</password>");
-            } else if (current.contains("</userName>")) {
-                body = current.replace("</userName>",
-                        "</userName><password>" + escapeXml(next) + "</password>");
-            } else {
-                body = minimalUser(account, next);
-            }
-        } else {
-            body = minimalUser(account, next);
+            String foundId = tag(current, "id");
+            if (!foundId.isEmpty()) id = foundId;
+            String foundName = tag(current, "userName");
+            if (!foundName.isEmpty()) account = foundName;
+            String foundLevel = tag(current, "userLevel");
+            if (!foundLevel.isEmpty()) level = foundLevel;
+            if (!"Administrator".equalsIgnoreCase(level)) inherent = "false";
         }
-
+        // 新版固件（V5.7.x）改密报文：loginPassword 必须是当前（旧）密码，password 才是新密码；
+        // 缺 loginPassword、只塞 password 会返回 badParameters / loginPasswordError。
+        String body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                + "<User version=\"2.0\" xmlns=\"http://www.hikvision.com/ver20/XMLSchema\">"
+                + "<id>" + escapeXml(id) + "</id>"
+                + "<userName>" + escapeXml(account) + "</userName>"
+                + "<loginPassword>" + escapeXml(pass) + "</loginPassword>"
+                + "<password>" + escapeXml(next) + "</password>"
+                + "<userLevel>" + escapeXml(level) + "</userLevel>"
+                + "<attribute><inherent>" + inherent + "</inherent></attribute>"
+                + "</User>";
         put(path, body);
 
         // 回读校验：新密码必须能连上，否则不算成功
@@ -401,11 +409,74 @@ public class Isapi {
         return "密码已修改，并用新密码回连成功";
     }
 
-    private static String minimalUser(String account, String next) {
-        return "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
-                + "<User version=\"2.0\" xmlns=\"http://www.hikvision.com/ver20/XMLSchema\">"
-                + "<id>1</id><userName>" + escapeXml(account) + "</userName>"
-                + "<password>" + escapeXml(next) + "</password></User>";
+    /**
+     * 修改 IPv4 地址（静态）：读取原 XML → 替换 IP/掩码/网关 → 回写 → 下发重启 → 等待新地址上线。
+     * 海康收到网络参数变更通常返回 statusCode 7（Reboot Required），必须重启才生效。
+     */
+    public String setNetwork(String payload) throws IsapiException {
+        String newIp = jsonValue(payload, "ip", "").trim();
+        String mask = jsonValue(payload, "mask", "").trim();
+        String gw = jsonValue(payload, "gateway", "").trim();
+        if (!isIpv4(newIp)) throw new IsapiException("新 IP 地址格式不正确：" + newIp);
+        if (!mask.isEmpty() && !isIpv4(mask)) throw new IsapiException("子网掩码格式不正确：" + mask);
+        if (!gw.isEmpty() && !isIpv4(gw)) throw new IsapiException("网关格式不正确：" + gw);
+        if (newIp.equals(ip)) throw new IsapiException("新 IP 与当前 IP 相同，无需修改");
+
+        String xml = get(P_NETWORK);
+        if (xml == null || !xml.contains("<IPAddress")) throw new IsapiException("未读到设备网络配置");
+        String patched = xml.replaceAll("<addressingType>[^<]*</addressingType>", "<addressingType>static</addressingType>");
+        Matcher block = Pattern.compile("(?s)(<IPAddress\\b[^>]*>)(.*?)(</IPAddress>)").matcher(patched);
+        if (!block.find()) throw new IsapiException("设备网络配置格式无法识别");
+        String inner = block.group(2);
+        inner = inner.replaceFirst("<ipAddress>[^<]*</ipAddress>", "<ipAddress>" + newIp + "</ipAddress>");
+        if (!mask.isEmpty()) inner = inner.replaceFirst("<subnetMask>[^<]*</subnetMask>", "<subnetMask>" + mask + "</subnetMask>");
+        if (!gw.isEmpty()) {
+            inner = Pattern.compile("(?s)(<DefaultGateway>\\s*<ipAddress>)[^<]*(</ipAddress>)")
+                    .matcher(inner).replaceFirst("$1" + gw + "$2");
+        }
+        patched = patched.substring(0, block.start()) + block.group(1) + inner + block.group(3) + patched.substring(block.end());
+
+        String response = putRaw(P_NETWORK, patched);
+        String code = tag(response, "statusCode");
+        if (!"1".equals(code) && !"7".equals(code)) {
+            String sub = tag(response, "subStatusCode");
+            String status = tag(response, "statusString");
+            throw new IsapiException("设备拒绝修改网络参数：" + (status.isEmpty() ? (sub.isEmpty() ? "未知原因" : sub) : status));
+        }
+        // 下发重启让新地址生效（部分固件直接返回 1，这里都统一重启一次）
+        try {
+            reboot();
+        } catch (IsapiException error) {
+            if (!"7".equals(code)) throw error;
+        }
+        long deadline = System.currentTimeMillis() + 90000L;
+        int waited = 0;
+        while (System.currentTimeMillis() < deadline) {
+            try {
+                Thread.sleep(2000L);
+            } catch (InterruptedException ignored) {
+            }
+            waited += 2;
+            if (new Isapi(newIp, user, pass).available()) {
+                return "IP 已修改为 " + newIp + "（重启 " + waited + " 秒后生效）";
+            }
+        }
+        throw new IsapiException("IP 已写入 " + newIp + "，但 90 秒内新地址未响应；请检查网段/掩码或稍后重新扫描");
+    }
+
+    private static boolean isIpv4(String text) {
+        if (text == null) return false;
+        String[] parts = text.trim().split("\\.");
+        if (parts.length != 4) return false;
+        for (String part : parts) {
+            if (part.isEmpty() || part.length() > 3) return false;
+            for (int i = 0; i < part.length(); i++) {
+                if (!Character.isDigit(part.charAt(i))) return false;
+            }
+            int value = Integer.parseInt(part);
+            if (value < 0 || value > 255) return false;
+        }
+        return true;
     }
 
     private static String nowLocal(String zone) {
@@ -430,8 +501,13 @@ public class Isapi {
         if (response.contains("<statusCode>") && !response.contains("<statusCode>1</statusCode>")) {
             String sub = tag(response, "subStatusCode");
             String status = tag(response, "statusString");
-            throw new IsapiException("设备拒绝写入：" + (status.isEmpty() ? sub : status));
+            throw new IsapiException("设备拒绝写入：" + (status.isEmpty() ? sub : status) + (status.isEmpty() || sub.isEmpty() ? "" : "（" + sub + "）"));
         }
+    }
+
+    /** 原样 PUT 并返回响应体（改 IP 需要识别 statusCode 7 = Reboot Required）。 */
+    private String putRaw(String path, String body) throws IsapiException {
+        return request("PUT", path, body);
     }
 
     private String request(String method, String path, String body) throws IsapiException {

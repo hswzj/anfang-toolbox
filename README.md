@@ -13,7 +13,7 @@
 
 ## 功能
 
-- **设备发现**：局域网网段扫描，支持 ONVIF（WS-Discovery）、海康 SADP、品牌指纹三种探测方式
+- **设备发现**：局域网网段扫描，支持 ONVIF（WS-Discovery）、海康 SADP、品牌指纹三种探测方式；列表支持多选，可对所选海康设备批量激活、批量改 IP、批量改密码
 - **网络工具**：Ping、IP 地址扫描（MAC 采集 + 离线 OUI 厂商库 + 端口融合识别设备类型）、Tracert 路由、录像容量估算、WiFi 信号实时监测
 - **在线更新**：优先从个人更新源（`http://<你的域名>:8088/anfang-tools/version.json`）与 GitHub Releases 并行检查、取版本号最高者，下载编译好的 APK 后用清单 `sha256` / `SHA256SUMS.txt` 校验完整性，再拉起系统安装；更新弹窗只显示版本信息与更新日志，不展示任何服务器地址
 - **USB 采集**：UVC 采集卡取流预览（基于 UVCCamera），支持自适应 / 满屏、分辨率切换、截屏、录屏（帧级录制，画面里不含按钮和 HUD，落盘到相册 `Movies/安防工具箱`）
@@ -97,7 +97,16 @@ docker run -d --name anfang-update --restart unless-stopped \
 
 ## 版本
 
-当前 **v1.13.8**（versionCode 91，minSdk 24，targetSdk 36）：
+当前 **v1.13.9**（versionCode 92，minSdk 24，targetSdk 36）：
+
+- **设备列表多选 + 批量操作**：设备发现页每行可勾选，支持全选（只选摄像头）；选中后底部出现「批量激活 / 批量改 IP / 批量改密码」，按所选设备地址顺序逐台执行并实时显示每台进度与结果，非海康设备自动跳过并标记
+- **批量激活**：未激活的海康设备走 ISAPI 激活（`/ISAPI/Security/challenge` RSA-1024 取挑战 → `/ISAPI/System/activate` AES-128-ECB 写入），统一设置管理员密码，激活后自动用新密码回连校验
+- **批量改 IP**：按「起始 IP」顺序顺延分配新地址（默认取所选设备最大 IP 的下一台，并避开所选设备与手机自身地址），写入 `/ISAPI/System/Network/interfaces/1` 后自动重启并轮询新 IP 直到上线；弹窗内实时预览每台分配结果，起始 IP 与现有设备或本机冲突时直接拦截
+- **批量改密码**：留空「当前管理员密码」时自动用本机已保存的密码逐一尝试；`PUT /ISAPI/Security/users/1` 带 `loginPassword` + `password` 写入，改完自动用新密码回连校验
+- **批量弹窗输入体验**：弹窗全程贴合键盘上方的可见区域（按 visualViewport 定位与限高），字段多时可滚动、底部按钮始终可点；IP / 掩码 / 网关输入框调起数字键盘（带小数点）并聚焦全选，避免中文输入法把 IP 变成拼音；管理员密码等字段改用普通文本框，避免部分机型安全键盘在弹窗里无法唤起
+- **登录页常用密码修复**：标签直接显示密码本身（不再显示 `admin` 之类的备注），预设项仍显示名称
+
+v1.13.8（versionCode 91）：
 
 - **海康摄像头无需再建 ONVIF 用户**：海康（品牌识别为 HIKVISION / DS- 型号）现在直接走管理员账号 RTSP 直连 `/Streaming/Channels/101`，画面出来后用 ISAPI 读取编码、OSD、灯光、维护等参数；不再第一步先走 ONVIF（海康新固件的 ONVIF 只认网页「集成协议」里单独建的 ONVIF 用户，admin 不能直接用）
 - **直连失败才回退 ONVIF**：只有管理员账号 RTSP 被拒时，才用同一套账号再试一次 ONVIF（兼容用户填的是 ONVIF 用户的情况）；两边都拒才回登录页报认证失败

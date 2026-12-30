@@ -21,6 +21,14 @@ interface DeviceTableProps {
   onToggleSelect: (id: string) => void;
 }
 
+function InactiveBadge() {
+  return (
+    <span className="shrink-0 rounded-sm border border-warning/50 bg-warning/10 px-1.5 py-0.5 font-mono text-[10px] leading-none text-warning">
+      未激活
+    </span>
+  );
+}
+
 export default function DeviceTable({
   devices,
   scanning,
@@ -84,6 +92,7 @@ export default function DeviceTable({
                   <div className="flex items-center gap-2">
                     <StatusDot status={device.status} showLabel={false} />
                     <span className="font-mono text-sm text-foreground">{device.ip}</span>
+                    {!device.activated && <InactiveBadge />}
                     {device.camera === false ? (
                       <span className="ml-auto shrink-0 rounded-sm border border-warning/40 bg-warning/10 px-1.5 py-0.5 font-mono text-[10px] text-warning">
                         {device.kindLabel ?? '非摄像头'}
@@ -151,7 +160,12 @@ export default function DeviceTable({
                   <TableCell>
                     <StatusDot status={device.status} />
                   </TableCell>
-                  <TableCell className="font-mono text-xs text-foreground">{device.ip}</TableCell>
+                  <TableCell className="whitespace-nowrap font-mono text-xs text-foreground">
+                    <span className="flex items-center gap-1.5">
+                      {device.ip}
+                      {!device.activated && <InactiveBadge />}
+                    </span>
+                  </TableCell>
                   <TableCell className="font-mono text-[11px] text-muted-foreground">{device.mac}</TableCell>
                   <TableCell>
                     <span className="flex items-center gap-2 text-xs">

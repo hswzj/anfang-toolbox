@@ -90,7 +90,7 @@ public class Bridge {
 
     @JavascriptInterface
     public String version() {
-        return "1.13.9";
+        return "1.14.0";
     }
 
     // ------------------------------------------------------------ 在线更新（个人源优先 + GitHub 兜底）
@@ -1459,6 +1459,12 @@ public class Bridge {
         }
         String vendor = fp.vendor.isEmpty() ? "" : Fingerprint.vendorLabel(fp.vendor);
 
+        // 海康激活状态：SADP 应答自带 <Activated>，没有 SADP 时再查 /SDK/activateStatus。
+        // 只有明确为 false 才标「未激活」，未知状态不误标。
+        Boolean activated = sadpInfo != null ? sadpInfo.activated : null;
+        if (activated == null && "hikvision".equals(fp.vendor)) {
+            activated = HikActivate.activationStatus(ip, 1200, 1800);
+        }
         StringBuilder json = new StringBuilder("{");
         json.append("\"ip\":").append(quote(ip));
         json.append(",\"ports\":").append(portArray(ports));
@@ -1473,9 +1479,11 @@ public class Bridge {
         json.append(",\"score\":").append(fp.score);
         json.append(",\"camera\":").append(fp.camera);
         json.append(",\"hints\":").append(quote(fp.hints.toString()));
+        if (activated != null) json.append(",\"activated\":").append(activated);
         json.append("}");
         call("window.__native&&window.__native.onDevice(\"scan\"," + quote(json.toString()) + ");");
         emitLine("scan", "发现 " + ip + " · " + fp.kindLabel
+                + (Boolean.FALSE.equals(activated) ? "（未激活）" : "")
                 + (fp.hints.length() > 0 ? "（" + fp.hints + "）" : ""), fp.camera ? "ok" : "warn");
     }
 
@@ -1680,6 +1688,7 @@ public class Bridge {
         String model = "";
         String serial = "";
         String softwareVersion = "";
+        Boolean activated = null;
     }
 
     private Map<String, SadpDevice> sadpDiscovery(int token) {
@@ -1739,6 +1748,9 @@ public class Bridge {
         device.serial = sadpValue(xml, "SerialNo");
         if (device.serial.isEmpty()) device.serial = sadpValue(xml, "DeviceSN");
         device.softwareVersion = sadpValue(xml, "SoftwareVersion");
+        String activated = sadpValue(xml, "Activated");
+        if ("true".equalsIgnoreCase(activated)) device.activated = Boolean.TRUE;
+        else if ("false".equalsIgnoreCase(activated)) device.activated = Boolean.FALSE;
         return device;
     }
 

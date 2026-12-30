@@ -63,7 +63,7 @@ export function toCamera(raw: IRawDevice): ICamera {
     httpPort: ports.includes(80) ? 80 : 0,
     latency: 0,
     status: 'online',
-    activated: isCamera,
+    activated: raw.activated !== false,
     note,
     preview: '',
     real: true,

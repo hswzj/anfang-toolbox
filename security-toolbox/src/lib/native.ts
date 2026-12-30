@@ -16,6 +16,8 @@ export interface IRawDevice {
   score?: number;
   camera?: boolean;
   hints?: string;
+  /** 海康设备真实激活状态（来自 SADP <Activated> 或 /SDK/activateStatus）；缺省表示未知 */
+  activated?: boolean;
 }
 
 /** IP 扫描中由 MAC（ARP / SADP）+ 离线 OUI 库 + 端口融合得出的设备识别结果 */

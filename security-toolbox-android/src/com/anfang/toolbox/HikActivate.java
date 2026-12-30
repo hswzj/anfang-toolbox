@@ -33,10 +33,24 @@ public class HikActivate {
     private static final Pattern ACTIVATED = Pattern.compile("<Activated>\\s*(true|false)\\s*</Activated>", Pattern.CASE_INSENSITIVE);
 
     public static boolean isActivated(String ip) throws Exception {
-        String body = request(ip, "GET", "/SDK/activateStatus", null);
-        Matcher matcher = ACTIVATED.matcher(body);
-        if (!matcher.find()) throw new Exception("设备不支持 ISAPI 激活（未返回激活状态）");
-        return "true".equalsIgnoreCase(matcher.group(1));
+        Boolean state = activationStatus(ip, 4000, 6000);
+        if (state == null) throw new Exception("设备不支持 ISAPI 激活（未返回激活状态）");
+        return state;
+    }
+
+    /**
+     * 查询海康设备激活状态；返回 null 表示设备不支持 / 超时 / 非海康，
+     * 供扫描阶段标注「未激活」，不要把未知状态误判成未激活。
+     */
+    public static Boolean activationStatus(String ip, int connectMs, int readMs) {
+        try {
+            String body = request(ip, "GET", "/SDK/activateStatus", null, connectMs, readMs);
+            Matcher matcher = ACTIVATED.matcher(body);
+            if (!matcher.find()) return null;
+            return Boolean.valueOf("true".equalsIgnoreCase(matcher.group(1)));
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     /** 激活设备并设置管理员 admin 的密码。 */
@@ -103,12 +117,17 @@ public class HikActivate {
     }
 
     private static String request(String ip, String method, String path, String body) throws Exception {
+        return request(ip, method, path, body, 4000, 6000);
+    }
+
+    private static String request(String ip, String method, String path, String body,
+                                  int connectMs, int readMs) throws Exception {
         HttpURLConnection conn = null;
         try {
             conn = (HttpURLConnection) new URL("http://" + ip + path).openConnection();
             conn.setRequestMethod(method);
-            conn.setConnectTimeout(4000);
-            conn.setReadTimeout(6000);
+            conn.setConnectTimeout(connectMs);
+            conn.setReadTimeout(readMs);
             conn.setRequestProperty("Content-Type", "application/xml; charset=utf-8");
             conn.setRequestProperty("Accept", "application/xml");
             if (body != null) {

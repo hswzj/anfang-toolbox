@@ -13,7 +13,7 @@
 
 ## 功能
 
-- **设备发现**：局域网网段扫描，支持 ONVIF（WS-Discovery）、海康 SADP、品牌指纹三种探测方式；列表支持多选，可对所选海康设备批量激活、批量改 IP、批量改密码
+- **设备发现**：局域网网段扫描，支持 ONVIF（WS-Discovery）、海康 SADP、品牌指纹三种探测方式；海康未激活设备在 IP 后标注「未激活」；列表支持多选，可对所选海康设备批量激活、批量改 IP、批量改密码
 - **网络工具**：Ping、IP 地址扫描（MAC 采集 + 离线 OUI 厂商库 + 端口融合识别设备类型）、Tracert 路由、录像容量估算、WiFi 信号实时监测
 - **在线更新**：优先从个人更新源（`http://<你的域名>:8088/anfang-tools/version.json`）与 GitHub Releases 并行检查、取版本号最高者，下载编译好的 APK 后用清单 `sha256` / `SHA256SUMS.txt` 校验完整性，再拉起系统安装；更新弹窗只显示版本信息与更新日志，不展示任何服务器地址
 - **USB 采集**：UVC 采集卡取流预览（基于 UVCCamera），支持自适应 / 满屏、分辨率切换、截屏、录屏（帧级录制，画面里不含按钮和 HUD，落盘到相册 `Movies/安防工具箱`）
@@ -97,7 +97,11 @@ docker run -d --name anfang-update --restart unless-stopped \
 
 ## 版本
 
-当前 **v1.13.9**（versionCode 92，minSdk 24，targetSdk 36）：
+当前 **v1.14.0**（versionCode 93，minSdk 24，targetSdk 36）：
+
+- **海康激活状态标识**：设备发现时读取海康 SADP 应答里的 `<Activated>`（没有 SADP 时再查 `/SDK/activateStatus`），未激活设备在 IP 地址后面直接显示橙色「未激活」标识，批量操作弹窗里也同步显示；批量激活成功后即时去掉标识，无需重新扫描；未知状态不误标
+
+v1.13.9（versionCode 92）：
 
 - **设备列表多选 + 批量操作**：设备发现页每行可勾选，支持全选（只选摄像头）；选中后底部出现「批量激活 / 批量改 IP / 批量改密码」，按所选设备地址顺序逐台执行并实时显示每台进度与结果，非海康设备自动跳过并标记
 - **批量激活**：未激活的海康设备走 ISAPI 激活（`/ISAPI/Security/challenge` RSA-1024 取挑战 → `/ISAPI/System/activate` AES-128-ECB 写入），统一设置管理员密码，激活后自动用新密码回连校验

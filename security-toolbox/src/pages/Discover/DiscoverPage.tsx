@@ -48,6 +48,18 @@ export default function DiscoverPage() {
   useEffect(() => {
     if (!native) return;
     return subscribeNative((event) => {
+      // 批量激活成功后即时更新列表里的「未激活」标识，不必等重新扫描
+      if (event.kind === 'batch' && event.batch?.action === 'activate' && event.batch.state === 'ok') {
+        const ip = event.batch.ip;
+        setDevices((prev) => {
+          if (!prev.some((item) => item.ip === ip && !item.activated)) return prev;
+          const list = prev.map((item) => (item.ip === ip ? { ...item, activated: true } : item));
+          saveDevices(list);
+          return list;
+        });
+        return;
+      }
+
       if (event.task !== 'scan') return;
 
       if (event.kind === 'device') {

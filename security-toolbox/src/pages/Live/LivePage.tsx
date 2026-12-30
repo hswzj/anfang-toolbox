@@ -94,6 +94,9 @@ export default function LivePage() {
   const ip = params.get('ip') ?? '';
   const name = params.get('name') || ip || '摄像头';
   const brand = params.get('brand') ?? 'generic';
+  // 海康默认走 RTSP 直连 + ISAPI：海康的 ONVIF 登录只认网页里单独建的 ONVIF 用户，
+  // 设备管理员（admin）不走 ONVIF；其他软件能直接连就是用了 RTSP / 私有协议
+  const hik = brand === 'hikvision';
 
   const lastAuth = useMemo(() => getLastAuth(ip), [ip]);
   const candidates = useMemo(() => authCandidates(ip, 6), [ip]);
@@ -140,6 +143,8 @@ export default function LivePage() {
   const retriedRef = useRef(false);
   // 探测报告"认证被拒"后，是否已改用播放器直连再试过一次
   const retriedAuthRef = useRef(false);
+  // 海康直连被拒后是否已回退 ONVIF 登录（只试一次：兼容用户只填了 ONVIF 账号的情况）
+  const hikFallbackRef = useRef<'idle' | 'trying' | 'done'>('idle');
   // 品牌路径直连的候选与当前下标（低端机扛不住多路并发探测，优先单连接直连）
   const attemptRef = useRef<{ paths: string[]; i: number } | null>(null);
   // 本次是不是用户手动点了登录（自动登录时不要弹"认证失败"）
@@ -263,26 +268,45 @@ export default function LivePage() {
             window.setTimeout(() => beginStream(url, who), 1400);
             return;
           }
-          const attempt = attemptRef.current;
-          if (attempt && attempt.i + 1 < attempt.paths.length) {
-            attempt.i += 1;
-            nativePreviewStop();
-            startedRef.current = '';
-            setPhaseText(`换一条码流地址再试…（${attempt.paths[attempt.i]}）`);
-            beginStream(`rtsp://${ip}:554${attempt.paths[attempt.i]}`, credRef.current ?? { user: user.trim() || 'admin', pass });
-            return;
-          }
-          // 直连这条地址没出画面，换常见路径再探一次
-          if (!retriedRef.current) {
-            retriedRef.current = true;
-            nativePreviewStop();
-            startedRef.current = '';
-            startProbe(credRef.current ?? { user: user.trim() || 'admin', pass });
-            setPhaseText('换一条码流地址再试…');
-            return;
+          const message = event.preview.message || '';
+          const authDenied = /密码|认证|401|用户名|unauthorized/i.test(message);
+          // 认证被拒和码流路径无关：别再去试下一条路径或探测十几条地址，
+          // 每多试一次就多一次错误密码，容易把设备打到临时锁定
+          if (!authDenied) {
+            const attempt = attemptRef.current;
+            if (attempt && attempt.i + 1 < attempt.paths.length) {
+              attempt.i += 1;
+              nativePreviewStop();
+              startedRef.current = '';
+              setPhaseText(`换一条码流地址再试…（${attempt.paths[attempt.i]}）`);
+              beginStream(`rtsp://${ip}:554${attempt.paths[attempt.i]}`, credRef.current ?? { user: user.trim() || 'admin', pass });
+              return;
+            }
+            // 直连这条地址没出画面，换常见路径再探一次
+            if (!retriedRef.current) {
+              retriedRef.current = true;
+              nativePreviewStop();
+              startedRef.current = '';
+              startProbe(credRef.current ?? { user: user.trim() || 'admin', pass });
+              setPhaseText('换一条码流地址再试…');
+              return;
+            }
           }
           // 真取不到流：只有认证被拒才退回登录门，其它原因留在画面上给提示
-          if (/密码|认证|401|用户名|unauthorized/i.test(event.preview.message)) {
+          if (authDenied) {
+            // 海康直连（管理员账号）被拒：可能填的是 ONVIF 账号，回退 ONVIF 登录再试一次
+            if (hik && hikFallbackRef.current === 'idle' && !credSwapRef.current) {
+              hikFallbackRef.current = 'trying';
+              attemptRef.current = null;
+              nativePreviewStop();
+              startedRef.current = '';
+              const who = credRef.current ?? { user: user.trim() || 'admin', pass };
+              setAuthBusy(true);
+              setPhaseText('直连被拒，尝试 ONVIF 登录…');
+              setPreview({ state: 'connecting', message: '', width: 0, height: 0 });
+              nativeOnvifConnect(ip, who.user, who.pass);
+              return;
+            }
             const alt = isapiPassRef.current;
             if (!credSwapRef.current && alt && alt !== (credRef.current?.pass ?? '')) {
               // ONVIF 账号与取流账号是两套密码：用 ISAPI 验证过的设备密码再试一次
@@ -302,6 +326,7 @@ export default function LivePage() {
             attemptRef.current = null;
             nativePreviewStop();
             startedRef.current = '';
+            setAuthBusy(false);
             setGate('login');
             setAuthError('设备拒绝认证：请确认密码；若已多次尝试，摄像头可能已临时锁定（约 30 分钟，断电重启可立即解除）');
             setPreview({ state: 'connecting', message: '', width: 0, height: 0 });
@@ -329,6 +354,7 @@ export default function LivePage() {
         if (data.action === 'connect') {
           setAuthBusy(false);
           if (data.ok && data.data) {
+            if (hik) hikFallbackRef.current = 'done';
             // ISAPI 读到过就不要再被 ONVIF 的数据覆盖（ONVIF 报的编码/灯光都不准）
             setInfo((prev) => (prev && (prev as { via?: string }).via === 'isapi' ? prev : data.data));
             setAuthError('');
@@ -347,6 +373,22 @@ export default function LivePage() {
             return;
           }
           const failure = data.message || '登录失败';
+          // 海康：正常流程走 RTSP 直连；只有直连被拒才回退到这里试一次 ONVIF。
+          // 回退也失败说明 RTSP 与 ONVIF 都不认这套账号，直接回登录门，别再打其它请求
+          if (hik && hikFallbackRef.current === 'trying') {
+            hikFallbackRef.current = 'done';
+            nativePreviewStop();
+            startedRef.current = '';
+            attemptRef.current = null;
+            setGate('login');
+            setAuthError(
+              /密码|认证|401|用户名|unauthorized/i.test(failure)
+                ? '设备拒绝认证：请确认密码；若已多次尝试，摄像头可能已临时锁定（约 30 分钟，断电重启可立即解除）'
+                : failure,
+            );
+            setPreview({ state: 'connecting', message: '', width: 0, height: 0 });
+            return;
+          }
           setPhaseText(failure);
           const networkDown = /超时|拒绝|不可达|无响应|timeout|refused|connect/i.test(failure);
           // ONVIF 被关掉（海康很常见，回 404 "ONVIF integrate function is disabled"）
@@ -553,17 +595,27 @@ export default function LivePage() {
         }
       }
     });
-  }, [beginDirect, beginStream, ip, navigate, pass, pushLog, startProbe, user]);
+  }, [beginDirect, beginStream, hik, ip, navigate, pass, pushLog, startProbe, user]);
 
   // 本机存过账号：静默登录，直接进画面
   useEffect(() => {
     if (!native || !ip || !lastAuth) return;
     const timer = window.setTimeout(() => {
+      if (hik) {
+        // 海康：不经过 ONVIF，直接用管理员账号走 RTSP 直连（和 iVMS / VLC 一样）
+        setPhaseText('正在直连视频流…');
+        retriedRef.current = false;
+        retriedAuthRef.current = false;
+        attemptRef.current = null;
+        hikFallbackRef.current = 'idle';
+        beginDirect(lastAuth);
+        return;
+      }
       setAuthBusy(true);
       nativeOnvifConnect(ip, lastAuth.user, lastAuth.pass);
     }, 60);
     return () => window.clearTimeout(timer);
-  }, [native, ip, lastAuth]);
+  }, [beginDirect, hik, native, ip, lastAuth]);
 
   // 拿到码流地址后，按画面实际位置启动原生叠层
   useEffect(() => {
@@ -636,7 +688,6 @@ export default function LivePage() {
     // 手动输入的账号一定留在密码库里：ONVIF 可能用另一套账号密码连上，别把它冲掉
     if (next.pass) saveCred(next.user, next.pass);
     setAuthError('');
-    setAuthBusy(true);
     setGate('live');
     setPhaseText('正在登录设备…');
     setPreview({ state: 'connecting', message: '正在连接视频流…', width: 0, height: 0 });
@@ -644,6 +695,15 @@ export default function LivePage() {
     retriedAuthRef.current = false;
     attemptRef.current = null;
     explicitRef.current = true;
+    hikFallbackRef.current = 'idle';
+    if (hik) {
+      // 海康：不先走 ONVIF（海康 ONVIF 只认单独创建的 ONVIF 用户），直接用管理员账号取流
+      setAuthBusy(false);
+      setPhaseText('正在直连视频流…');
+      beginDirect(next);
+      return;
+    }
+    setAuthBusy(true);
     nativeOnvifConnect(ip, next.user, next.pass);
   };
 
@@ -654,6 +714,7 @@ export default function LivePage() {
     isapiTriedRef.current = false;
     isapiRetryRef.current = 0;
     setIsapiErr('');
+    hikFallbackRef.current = 'idle';
     const next = credRef.current ?? { user: user.trim() || 'admin', pass };
     setPreview({ state: 'connecting', message: '重新连接…', width: 0, height: 0 });
     setPhaseText('正在重新连接…');
@@ -1075,9 +1136,11 @@ export default function LivePage() {
                 <TabsTrigger value="encoder" className="shrink-0 text-xs data-[state=active]:bg-accent">
                   编码
                 </TabsTrigger>
-                <TabsTrigger value="network" className="shrink-0 text-xs data-[state=active]:bg-accent">
-                  网络
-                </TabsTrigger>
+                {(!isapiOk || Boolean(info.network?.prefix || info.network?.gateway)) && (
+                  <TabsTrigger value="network" className="shrink-0 text-xs data-[state=active]:bg-accent">
+                    网络
+                  </TabsTrigger>
+                )}
                 {lightSupported && (
                   <TabsTrigger value="light" className="shrink-0 text-xs data-[state=active]:bg-accent">
                     灯光
@@ -1162,8 +1225,12 @@ export default function LivePage() {
             </Tabs>
           ) : (
             <div className="px-1 py-2 text-[11px] leading-relaxed text-muted-foreground">
-              {onvifOff ? (
-                '该设备未开启 ONVIF，画面不受影响，但编码、网络、灯光、OSD、维护需在设备网页里修改（海康可在网页“配置 → 网络 → 高级设置 → 集成协议”里打开 ONVIF 后再回来看）。'
+              {isapiErr ? (
+                hik
+                  ? '参数读取失败：海康设备会直接用管理员账号经 RTSP / ISAPI 连接，不需要新建 ONVIF 用户；请确认上方输入的是设备管理员密码后重试。'
+                  : '这次没读到设备的参数，可先重试画面；画面出来后再点重连即可读取设置项。'
+              ) : onvifOff ? (
+                '该设备未开启 ONVIF，画面不受影响，但编码、网络、灯光、OSD、维护需在设备网页里修改（可在设备网页开启 ONVIF 后再回来看）。'
               ) : preview.state === 'error' ? (
                 '这次没读到设备的参数，可先重试画面；画面出来后再点重连即可读取设置项。'
               ) : (

@@ -97,7 +97,11 @@ docker run -d --name anfang-update --restart unless-stopped \
 
 ## 版本
 
-当前 **v1.13.4**（versionCode 87，minSdk 24，targetSdk 36）：
+当前 **v1.13.5**（versionCode 88，minSdk 24，targetSdk 36）：
+
+- **登录页常用密码改显示「用户名 / 密码」**：摄像头登录页的常用密码标签原来只显示备注（自动保存时备注等于用户名，导致一排全是 `admin`，分不清哪个用户名配哪个密码）；现在标签显示为 `用户名 / 密码`（如 `admin / fy273941508`），有备注的附带显示（如 `海康默认 · admin / admin`）；早期已保存的记录无需重新录入
+
+v1.13.4（versionCode 87）：
 
 - **设备发现只在打开 App 时自动扫描一次**：每次打开 App 首次进入设备发现页自动扫描；之后切到其它页面再回来不再重复扫描，直接显示上次结果，需要重扫时手动点「开始扫描」
 - **扫描提速**：WS-Discovery 与海康 SADP 组播探测并行发送，收到首包后静默 550ms 即提前收尾（最长 1.8s）；组播应答的设备先单独快速测端口并立即显示（SADP 应答的海康设备直接按型号信息出结果，不再等 HTTP/RTSP 指纹）；网段内其余地址改用非阻塞 `SocketChannel + Selector` 一次性并发探测全部端口（每批最多 640 个连接，单批超时 300ms），HTTP/RTSP 指纹超时同步缩短；`logcat` 的 `AnFangBridge` 会输出 `scan discovery / scan ports / scan done` 各阶段耗时

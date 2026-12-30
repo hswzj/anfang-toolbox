@@ -189,15 +189,10 @@ export function authCandidates(ip: string, limit = 4): { user: string; pass: str
   };
 
   const isapi = getIsapiAuth(ip);
-  if (isapi) push(isapi.user, isapi.pass, 'ISAPI 管理员');
+  if (isapi) push(isapi.user, isapi.pass, '');
   const last = getLastAuth(ip);
-  if (last) push(last.user, last.pass, '上次成功');
-  listCreds().forEach((item) => {
-    // 早期自动保存的条目把 label 写成了用户名或 "admin/••••"，不算有效备注
-    const raw = (item.label || '').trim();
-    const auto = raw === item.user || raw === `${item.user}${item.pass ? '/••••' : ''}`;
-    push(item.user, item.pass, auto ? '' : raw);
-  });
+  if (last) push(last.user, last.pass, '');
+  listCreds().forEach((item) => push(item.user, item.pass, ''));
   DEFAULT_CREDS.forEach((item) => push(item.user, item.pass, item.label));
   return list.slice(0, Math.max(1, limit));
 }

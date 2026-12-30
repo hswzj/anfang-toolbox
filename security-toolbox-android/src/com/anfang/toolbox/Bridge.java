@@ -90,7 +90,7 @@ public class Bridge {
 
     @JavascriptInterface
     public String version() {
-        return "1.13.5";
+        return "1.13.6";
     }
 
     // ------------------------------------------------------------ 在线更新（个人源优先 + GitHub 兜底）

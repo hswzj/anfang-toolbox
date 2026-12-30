@@ -804,15 +804,7 @@ export default function LivePage() {
                       }}
                       className="max-w-full rounded-sm border border-primary/40 bg-primary/10 px-2 py-1 text-left font-mono text-[10px] text-primary active:opacity-80"
                     >
-                      {item.label && (
-                        <>
-                          <span className="mr-1 text-primary/70">{item.label}</span>
-                          <span className="mr-1 text-primary/40">·</span>
-                        </>
-                      )}
-                      <span className="break-all">{item.user || 'admin'}</span>
-                      <span className="mx-0.5 text-primary/50">/</span>
-                      <span className="break-all">{item.pass || '空'}</span>
+                      <span className="break-all">{item.label || item.pass || '空密码'}</span>
                     </button>
                   ))}
                 </div>

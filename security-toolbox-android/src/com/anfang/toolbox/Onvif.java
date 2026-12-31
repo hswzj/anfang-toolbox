@@ -332,6 +332,7 @@ public class Onvif {
     private void readUsers() {
         usersJson = "[]";
         usersSupported = false;
+        usersWritable = false;
         try {
             String xml = call(deviceUrl, "<tds:GetUsers/>", "http://www.onvif.org/ver10/device/wsdl/GetUsers");
             StringBuilder list = new StringBuilder();
@@ -354,17 +355,22 @@ public class Onvif {
             usersJson = "[]";
         }
         if (usersSupported) {
-            // 探一下 SetUser 是否真实现：空 body 不改动任何东西；
-            // 支持的设备回 400（参数非法），TP-Link / 水星这类固件直接 500
-            try {
-                call(deviceUrl, "<tds:SetUser/>", "http://www.onvif.org/ver10/device/wsdl/SetUser");
-                usersWritable = true;
-            } catch (OnvifException error) {
-                String why = error.getMessage() == null ? "" : error.getMessage();
-                // 支持该操作的设备回「参数非法/400」；TP-Link、水星这一代直接 500 或掐断连接
-                usersWritable = why.contains("400") || why.toLowerCase().contains("invalid") || why.contains("参数");
-            }
+            // 连接阶段只发只读请求：绝不能在这里探测 SetUser。
+            // 以前为了判断能否改密码，会在连接时发一个空 <tds:SetUser/>；天视通（TVT）等
+            // 固件会把它当成一次真实写操作并整机重启，表现就是每次连接后摄像头自动重启。
+            // ONVIF 的 SetUser 是用户管理必选接口，但 TP-Link / 水星这一代只实现 GetUsers，
+            // 改密码会直接 500，这里按厂商藏掉改密码入口，不再靠写请求探测；
+            // 其余设备标记为可写，等用户主动改密码时再做真正的 SetUser 校验。
+            usersWritable = !isReadOnlyUsersVendor();
         }
+    }
+
+    /** TP-Link / 水星这一代 ONVIF 只有 GetUsers、没有 SetUser；仅用于界面判断，不发送任何写请求。 */
+    private boolean isReadOnlyUsersVendor() {
+        String vendor = ((manufacturer == null ? "" : manufacturer) + " "
+                + (model == null ? "" : model)).toLowerCase(Locale.US);
+        return vendor.contains("tp-link") || vendor.contains("tplink")
+                || vendor.contains("mercury") || vendor.contains("水星");
     }
 
     /** 改 ONVIF 账号密码：SetUser 下发后立刻用新密码重新认证，确认设备真的换了。 */

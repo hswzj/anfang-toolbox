@@ -104,7 +104,9 @@ export default function DeviceTable({
                       </span>
                     )}
                   </div>
-                  <div className="mt-1 truncate text-[12px] text-foreground/80">{device.model}</div>
+                  <div className="mt-1 truncate text-[12px] text-foreground/80">
+                    {device.camera !== false ? `${brand.label} · ${device.model}` : device.model}
+                  </div>
                   <div className="mt-1 flex min-w-0 items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
                     <span className="shrink-0">{device.protocol}</span>
                     <span className="shrink-0 text-border">/</span>

@@ -8,7 +8,7 @@ export function guessBrand(name: string): BrandKey {
   if (value.includes('hikvision') || value.includes('海康')) return 'hikvision';
   if (value.includes('dahua') || value.includes('大华')) return 'dahua';
   if (value.includes('uniview') || value.includes('unv') || value.includes('宇视')) return 'uniview';
-  if (value.includes('天视通') || value.includes('tvt') || value.includes('topsee')) return 'tvt';
+  if (value.includes('天视通') || value.includes('tvt') || value.includes('topsee') || value.includes('seetong') || value.includes('tpsee')) return 'tvt';
   if (value.includes('水星') || value.includes('mercury')) return 'mercury';
   if (value.includes('tp-link') || value.includes('tplink') || value.includes('vigi') || value.includes('tp-ipc')) return 'tplink';
   if (value.includes('tiandy') || value.includes('天地')) return 'tiandy';
@@ -18,6 +18,8 @@ export function guessBrand(name: string): BrandKey {
   if (/\bdh[-\s]/.test(value) || value.includes('ipc-hf')) return 'dahua';
   if (/\bipc2\d|\bipc3\d/.test(value)) return 'uniview';
   if (/\btl-ipc|\btp\d{3,}/.test(value)) return 'tplink';
+  // 天视通（含 ONVIF 里常见的 TD53J61 / TB38M55 / TH38E5 等型号）
+  if (/\b(td|tb|th|tw|tr)-?\d/.test(value)) return 'tvt';
   return 'generic';
 }
 

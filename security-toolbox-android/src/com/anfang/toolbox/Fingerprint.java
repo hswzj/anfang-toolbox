@@ -31,7 +31,21 @@ public class Fingerprint {
         }
     }
 
+    /** 设备发现阶段通过只读 ONVIF GetDeviceInformation 拿到的厂商 / 型号 / 固件。 */
+    public static class OnvifInfo {
+        public String manufacturer = "";
+        public String model = "";
+        public String firmware = "";
+        public String serial = "";
+        public String hardware = "";
+
+        public boolean ok() {
+            return !manufacturer.isEmpty() || !model.isEmpty();
+        }
+    }
+
     private static final int[] CAMERA_PORTS = {554, 8000, 37777, 34567, 8899, 2020, 8001};
+    private static final int[] ONVIF_PORTS = {80, 8080, 8000, 2020, 81};
 
     public static Result probe(String ip, int[] ports, boolean onvifAnswer, String discoveryName) {
         Result result = new Result();
@@ -161,6 +175,76 @@ public class Fingerprint {
                 || "dahua_nvr".equals(vendor) || "uniview_nvr".equals(vendor) || "tvt_nvr".equals(vendor);
     }
 
+    /**
+     * 匿名 ONVIF GetDeviceInformation。只读请求，不改任何配置，所以不会触发设备重启。
+     * 天视通（以及不少国产 ONVIF 机型）即使网页打不开，也会在 /onvif/device_service
+     * 上直接返回 Manufacturer / Model / FirmwareVersion，扫描阶段用它补全品牌和型号。
+     */
+    public static OnvifInfo probeOnvif(String ip, int[] ports) {
+        OnvifInfo info = new OnvifInfo();
+        for (int port : ONVIF_PORTS) {
+            if (!has(ports, port)) continue;
+            String xml = readOnvifInfo(ip, port);
+            if (xml.isEmpty()) continue;
+            info.manufacturer = cleanXml(Onvif.text(xml, "Manufacturer"));
+            info.model = cleanXml(Onvif.text(xml, "Model"));
+            info.firmware = cleanXml(Onvif.text(xml, "FirmwareVersion"));
+            info.serial = cleanXml(Onvif.text(xml, "SerialNumber"));
+            info.hardware = cleanXml(Onvif.text(xml, "HardwareId"));
+            if (info.model.isEmpty()) info.model = info.hardware;
+            if (info.ok()) return info;
+        }
+        return info;
+    }
+
+    /** 用 ONVIF 返回的 Manufacturer / Model 判断品牌，天视通型号前缀 TD/TB/TH/TW/TR 也按天视通处理。 */
+    public static String vendorFromOnvif(String manufacturer, String model) {
+        String maker = manufacturer == null ? "" : manufacturer.toLowerCase(Locale.US);
+        String modelText = model == null ? "" : model;
+        String upper = modelText.toUpperCase(Locale.US);
+        if (maker.contains("tvt") || maker.contains("topsee") || maker.contains("seetong")
+                || maker.contains("tpsee") || maker.contains("天视通")
+                || upper.matches("^(TD|TB|TH|TW|TR)-?[0-9].*")) {
+            return "tvt";
+        }
+        return detectVendor((maker + " " + modelText).toLowerCase(Locale.US));
+    }
+
+    private static String readOnvifInfo(String ip, int port) {
+        Socket socket = new Socket();
+        try {
+            socket.connect(new InetSocketAddress(ip, port), 550);
+            socket.setSoTimeout(900);
+            String body = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>"
+                    + "<s:Envelope xmlns:s=\"http://www.w3.org/2003/05/soap-envelope\" "
+                    + "xmlns:tds=\"http://www.onvif.org/ver10/device/wsdl\">"
+                    + "<s:Body><tds:GetDeviceInformation/></s:Body></s:Envelope>";
+            byte[] payload = body.getBytes("UTF-8");
+            String host = port == 80 ? ip : ip + ":" + port;
+            String request = "POST /onvif/device_service HTTP/1.1\r\n"
+                    + "Host: " + host + "\r\n"
+                    + "Content-Type: application/soap+xml; charset=utf-8\r\n"
+                    + "Content-Length: " + payload.length + "\r\n"
+                    + "Connection: close\r\n\r\n";
+            OutputStream out = socket.getOutputStream();
+            out.write(request.getBytes("UTF-8"));
+            out.write(payload);
+            out.flush();
+            return read(socket, 16384);
+        } catch (Exception error) {
+            return "";
+        } finally {
+            close(socket);
+        }
+    }
+
+    private static String cleanXml(String value) {
+        if (value == null) return "";
+        return value.replace("&#xA;", " ").replace("&#xD;", " ")
+                .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+                .replace("&quot;", "\"").trim();
+    }
+
     private static String detectVendor(String text) {
         // 摄像机厂商（顺序敏感：先认专用特征，再认通用特征）
         // 海康后台首页常常是个空壳：<title></title> + 脚本跳 /doc/page/login.asp，Server: webserver，
@@ -173,7 +257,8 @@ public class Fingerprint {
                 || text.contains("ivms") || text.contains("海康") || text.contains("ip camera(")) {
             return text.contains("nvr") || text.contains("dvr") ? "hikvision_nvr" : "hikvision";
         }
-        if (text.contains("天视通") || text.contains("tvt") || text.contains("topsee")) return "tvt";
+        if (text.contains("天视通") || text.contains("tvt") || text.contains("topsee")
+                || text.contains("seetong") || text.contains("tpsee")) return "tvt";
         if (text.contains("netsurveillance") || text.contains("uc-httpd") || text.contains("xiongmai")
                 || text.contains("雄迈") || text.contains("sofia")) return "xiongmai";
         if (text.contains("dahua") || text.contains("大华") || text.contains("general_hd")) return "dahua";

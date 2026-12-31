@@ -97,8 +97,13 @@ docker run -d --name anfang-update --restart unless-stopped \
 
 ## 版本
 
-当前 **v1.14.0**（versionCode 93，minSdk 24，targetSdk 36）：
+当前 **v1.15.0**（versionCode 95，minSdk 24，targetSdk 36）：
 
+- **天视通摄像头自动识别**：扫描阶段匿名请求 ONVIF `GetDeviceInformation`（只读），读出制造商、型号、固件和序列号；天视通型号（TD/TB/TH/TW/TR 前缀）即使制造商只返回 `ONVIF-IPNC` 也能识别，手机端 IP 地址下方显示「品牌 · 型号」
+
+v1.14.1（versionCode 94）：
+
+- **天视通球机连接即重启修复**：ONVIF 连接阶段不再发送空 `<tds:SetUser/>` 写探测（天视通固件会因此整机重启）；连接流程只发只读请求，TP-Link / 水星等不支持改密码的机型仍按厂商隐藏改密入口
 - **海康激活状态标识**：设备发现时读取海康 SADP 应答里的 `<Activated>`（没有 SADP 时再查 `/SDK/activateStatus`），未激活设备在 IP 地址后面直接显示橙色「未激活」标识，批量操作弹窗里也同步显示；批量激活成功后即时去掉标识，无需重新扫描；未知状态不误标
 
 v1.13.9（versionCode 92）：

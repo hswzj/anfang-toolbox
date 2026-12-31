@@ -90,7 +90,7 @@ public class Bridge {
 
     @JavascriptInterface
     public String version() {
-        return "1.14.0";
+        return "1.15.0";
     }
 
     // ------------------------------------------------------------ 在线更新（个人源优先 + GitHub 兜底）
@@ -1444,6 +1444,22 @@ public class Bridge {
         } else {
             fp = Fingerprint.probe(ip, ports, onvif, name == null ? "" : name);
         }
+        // 只读 ONVIF GetDeviceInformation：天视通等机型网页不响应时，也能拿到真实厂商和型号。
+        // SADP 已经给出海康型号，不再重复请求；其余设备拿到后同时修正品牌和摄像头判定。
+        Fingerprint.OnvifInfo onvifInfo = sadpInfo == null ? Fingerprint.probeOnvif(ip, ports) : null;
+        if (onvifInfo != null && onvifInfo.ok()) {
+            String vendorKey = Fingerprint.vendorFromOnvif(onvifInfo.manufacturer, onvifInfo.model);
+            if (!vendorKey.isEmpty()) {
+                fp.vendor = vendorKey;
+                if (fp.score < 10) fp.score = 10;
+            } else if (fp.score < 8) {
+                fp.score = 8;
+            }
+            fp.kind = looksLikeNvr(onvifInfo.model) ? "nvr" : "camera";
+            fp.kindLabel = Fingerprint.label(fp.kind, vendorKey);
+            fp.camera = true;
+            fp.hint("ONVIF 设备信息");
+        }
         String model = "";
         String mac = "—";
         String firmware = "—";
@@ -1453,6 +1469,11 @@ public class Bridge {
             mac = sadpInfo.mac.isEmpty() ? "—" : sadpInfo.mac;
             firmware = sadpInfo.softwareVersion.isEmpty() ? "—" : sadpInfo.softwareVersion;
             serial = sadpInfo.serial.isEmpty() ? "—" : sadpInfo.serial;
+        }
+        if (onvifInfo != null && onvifInfo.ok()) {
+            if (!onvifInfo.model.isEmpty()) model = onvifInfo.model;
+            if (!onvifInfo.firmware.isEmpty()) firmware = onvifInfo.firmware;
+            if (!onvifInfo.serial.isEmpty()) serial = onvifInfo.serial;
         }
         if (model.isEmpty()) {
             model = name != null && !name.isEmpty() ? name : fp.title;
